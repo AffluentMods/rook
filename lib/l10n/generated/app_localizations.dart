@@ -490,6 +490,36 @@ abstract class AppLocalizations {
   /// **'Resolve'**
   String get queueResolve;
 
+  /// Button on a parse failure that opens the archived email text.
+  ///
+  /// In en, this message translates to:
+  /// **'View email'**
+  String get queueViewEmail;
+
+  /// Label for the parser's failure reason above the email text.
+  ///
+  /// In en, this message translates to:
+  /// **'Reason'**
+  String get queueEmailReason;
+
+  /// Shown when a failing message has no archived body text to view.
+  ///
+  /// In en, this message translates to:
+  /// **'No stored text for this message.'**
+  String get queueEmailEmpty;
+
+  /// Button that copies the failing email text to the clipboard.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy'**
+  String get queueCopy;
+
+  /// Confirmation after copying the email text.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied to clipboard'**
+  String get queueCopied;
+
   /// Confirmation shown after resolving a queue item.
   ///
   /// In en, this message translates to:

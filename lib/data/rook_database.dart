@@ -67,6 +67,7 @@ class RookDatabase {
         external_id TEXT,
         body_sha256 TEXT NOT NULL,
         payload BLOB NOT NULL,
+        body_text TEXT,
         received_at INTEGER NOT NULL,
         stored_at INTEGER NOT NULL,
         parser_name TEXT,
@@ -194,6 +195,12 @@ class RookDatabase {
       _ensureColumn('transactions', 'observed_at', 'INTEGER');
       _db.execute('PRAGMA user_version = 5');
     }
+    if (version < 6) {
+      // The extracted body text, so a message that fails to parse can be read
+      // in the app to fix the parser.
+      _ensureColumn('raw_messages', 'body_text', 'TEXT');
+      _db.execute('PRAGMA user_version = 6');
+    }
   }
 
   /// Adds a column only if it is missing, so the same migration is safe on a
@@ -298,16 +305,24 @@ class RookDatabase {
     String? externalId,
     required String bodySha256,
     required Uint8List payload,
+    String? bodyText,
     required DateTime receivedAt,
   }) {
     if (externalId != null && rawExists(source, externalId)) return null;
     final now = _nowMs();
     _db.execute(
-      'INSERT INTO raw_messages (source, from_address, external_id, body_sha256, payload, received_at, stored_at) '
-      'VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [source, fromAddress, externalId, bodySha256, payload, _ms(receivedAt), now],
+      'INSERT INTO raw_messages (source, from_address, external_id, body_sha256, payload, body_text, received_at, stored_at) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [source, fromAddress, externalId, bodySha256, payload, bodyText, _ms(receivedAt), now],
     );
     return _db.lastInsertRowId;
+  }
+
+  /// The extracted body text of an archived message, for viewing a parse
+  /// failure in the app.
+  String? rawBodyText(int id) {
+    final r = _db.select('SELECT body_text FROM raw_messages WHERE id = ?', [id]);
+    return r.isEmpty ? null : r.first['body_text'] as String?;
   }
 
   /// Per-sender archive statistics, keyed by lower-cased address, for the

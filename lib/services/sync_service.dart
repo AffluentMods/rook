@@ -191,7 +191,7 @@ class SyncService {
     final view = EmailView(
       fromAddress: from,
       subject: message.decodeSubject() ?? '',
-      text: _bodyText(message),
+      text: bodyTextForParsing(message),
       date: message.decodeDate() ?? DateTime.now(),
     );
     if (repo.ingestEmail(
@@ -215,7 +215,9 @@ class SyncService {
 /// spaces, but line breaks are preserved, because several issuer templates are
 /// tables whose meaning lives in the row and cell structure (Amex puts the
 /// merchant on its own line, Sound CU renders one deposit per row).
-String _bodyText(MimeMessage message) {
+/// The text a parser sees for a message. Public so a fixture harness can run
+/// the exact same extraction the app uses.
+String bodyTextForParsing(MimeMessage message) {
   final plain = message.decodeTextPlainPart();
   final String raw;
   if (plain != null && plain.trim().isNotEmpty) {

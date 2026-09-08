@@ -126,6 +126,10 @@ class LedgerRepository {
     return db.path;
   }
 
+  /// The extracted text of an archived message, so a parse failure can be read
+  /// in the app to fix or add a parser.
+  String? failingEmailText(int rawMessageId) => db.rawBodyText(rawMessageId);
+
   /// Resolves stale parse-failure queue items whose message has since parsed
   /// (after a parser fix or a newly added sender), including legacy items that
   /// predate reference tracking by reading the raw message id from the payload.
@@ -298,6 +302,7 @@ class LedgerRepository {
       externalId: externalId,
       bodySha256: sha256.convert(rawBytes).toString(),
       payload: rawBytes,
+      bodyText: email.text,
       receivedAt: email.date,
     );
     if (rawId == null) return false; // duplicate

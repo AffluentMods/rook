@@ -247,6 +247,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get queueResolve => 'Resolve';
 
   @override
+  String get queueViewEmail => 'View email';
+
+  @override
+  String get queueEmailReason => 'Reason';
+
+  @override
+  String get queueEmailEmpty => 'No stored text for this message.';
+
+  @override
+  String get queueCopy => 'Copy';
+
+  @override
+  String get queueCopied => 'Copied to clipboard';
+
+  @override
   String get queueResolved => 'Item resolved';
 
   @override

@@ -1,0 +1,10 @@
+From: Citi <citicards@info6.citi.com>
+Subject: Your payment confirmation
+Date: Wed, 05 Aug 2026 09:49:00 -0700
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<p>Card ending in&nbsp; 1234</p>
+<p>We received the <b>$45.67</b> payment and credited the account.</p>
+<p>Please keep this confirmation number for your records: 0542.</p>
+</body></html>

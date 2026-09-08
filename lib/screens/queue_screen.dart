@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/app_localizations.dart';
@@ -129,6 +130,27 @@ class _QueueCardState extends ConsumerState<_QueueCard> {
     }
   }
 
+  /// Opens the archived text of a message that failed to parse, so the format
+  /// can be read and a parser written or fixed against it.
+  Future<void> _viewEmail() async {
+    final l10n = AppLocalizations.of(context);
+    final payload = widget.item.payload;
+    final rawId = payload?['raw_message_id'];
+    final repo = await ref.read(repositoryProvider.future);
+    final text = (rawId is int) ? repo.failingEmailText(rawId) : null;
+    final subject = payload?['subject']?.toString() ?? l10n.queueKindParseFailure;
+    final reason = payload?['reason']?.toString();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => _FailingEmailDialog(
+        subject: subject,
+        reason: reason,
+        text: text,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -162,20 +184,81 @@ class _QueueCardState extends ConsumerState<_QueueCard> {
               style: theme.textTheme.bodyMedium
                   ?.copyWith(fontSize: 13, color: c.bone)),
           const SizedBox(height: 10),
-          Align(
-            alignment: Alignment.centerRight,
-            child: OutlinedButton(
-              onPressed: _resolving ? null : _resolve,
-              child: _resolving
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : Text(l10n.queueResolve),
-            ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              if (item.kind == QueueKind.parseFailure)
+                TextButton(
+                    onPressed: _viewEmail, child: Text(l10n.queueViewEmail)),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: _resolving ? null : _resolve,
+                child: _resolving
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : Text(l10n.queueResolve),
+              ),
+            ],
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Shows the archived text of a failing email, with copy and share so the
+/// format can be pasted into a parser or an issue.
+class _FailingEmailDialog extends StatelessWidget {
+  const _FailingEmailDialog({required this.subject, this.reason, this.text});
+
+  final String subject;
+  final String? reason;
+  final String? text;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final c = context.rook;
+    final body = text ?? l10n.queueEmailEmpty;
+
+    return AlertDialog(
+      backgroundColor: c.ink2,
+      title: Text(subject, style: const TextStyle(fontSize: 15)),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (reason != null) ...[
+                Text('${l10n.queueEmailReason}: $reason',
+                    style: TextStyle(fontSize: 12, color: c.broken)),
+                const SizedBox(height: 10),
+              ],
+              SelectableText(body, style: rookNum(size: 12, color: c.text2)),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        if (text != null)
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: text!));
+              if (context.mounted) {
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text(l10n.queueCopied)));
+              }
+            },
+            child: Text(l10n.queueCopy),
+          ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.actionClose),
+        ),
+      ],
     );
   }
 }
