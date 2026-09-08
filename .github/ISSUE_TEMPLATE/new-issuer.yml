@@ -1,0 +1,65 @@
+name: Issuer email format
+description: Share the shape of an issuer alert so a parser can be added or fixed.
+title: "[issuer] "
+labels: ["issuer-format"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping Rook read a new institution.
+
+        **Redact everything real.** Replace amounts, balances, dates, and card
+        numbers with FAKE values. Keep only the wording, labels, and structure a
+        parser needs. Never paste a full email with real data.
+  - type: input
+    id: institution
+    attributes:
+      label: Institution
+      placeholder: e.g. Chase, Discover, Ally
+    validations:
+      required: true
+  - type: dropdown
+    id: type
+    attributes:
+      label: Email type
+      options:
+        - Transaction / purchase alert
+        - Balance / statement alert
+        - Payment confirmation
+        - Deposit / withdrawal alert
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: sender
+    attributes:
+      label: From address
+      placeholder: e.g. alerts@chase.com
+    validations:
+      required: true
+  - type: input
+    id: subject
+    attributes:
+      label: Subject line
+      placeholder: e.g. Your account balance alert
+    validations:
+      required: true
+  - type: textarea
+    id: body
+    attributes:
+      label: Relevant body lines (REDACTED, fake numbers)
+      description: >
+        The sentence(s) that state the amount, balance, or date, plus the
+        account's last four. Keep the labels and order intact.
+      placeholder: |
+        Card ending in 1234
+        Your account balance as of Jan 1, 2026 is $12.34
+    validations:
+      required: true
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Confirmation
+      options:
+        - label: I removed all real account numbers, balances, amounts, and personal details.
+          required: true

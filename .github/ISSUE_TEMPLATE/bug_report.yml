@@ -1,0 +1,25 @@
+name: Bug report
+description: Something in the app misbehaves.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: input
+    id: device
+    attributes:
+      label: Device and Android version
+      placeholder: e.g. Pixel 8, Android 15
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Paste any relevant output, with anything sensitive removed.
