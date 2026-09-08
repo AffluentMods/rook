@@ -1,0 +1,119 @@
+# Rook
+
+A personal finance ledger that lives entirely on your phone. No server, no paid
+aggregator, no stored bank credentials. Rook builds one ledger from two things
+your institutions already send you, and reconciles it against the balances they
+state.
+
+- **Push notifications** (real time): a notification listener captures issuer
+  alerts on the device, even when the app is closed.
+- **Email** (complete): the app reads issuer alert emails from a Gmail over IMAP
+  and reconciles against them.
+
+Everything is stored in a local SQLite database and processed on the device.
+Nothing is uploaded anywhere.
+
+## The idea
+
+Every other finance app renders a balance as if it were gospel. Rook treats the
+transaction stream and the periodic balance alert as two different things: the
+stream is the running ledger, and each balance alert is a free correctness check
+on it. When Rook's computed balance and the stated balance disagree, the
+difference (drift) localizes exactly where ingest missed or duplicated
+something, instead of quietly poisoning every number forever.
+
+Consequences that shape the whole design:
+
+- **Balances are append only.** A new figure is a new observation, never an
+  overwrite. The displayed balance is the latest observation plus the
+  transactions since.
+- **Integer cents everywhere.** No floating point touches money at any layer.
+- **Parsers never guess.** A parser that cannot extract its data returns nothing
+  (which shows up as drift and gets fixed) rather than inventing a number.
+- **Certainty is visible.** The left rule on every row encodes confirmed,
+  provisional, drift, transfer, or broken. Color is reserved for the direction
+  of money; chrome is bone and outlines; every figure is monospaced with tabular
+  digits.
+
+## Supported institutions
+
+Parsers ship for Capital One, American Express, Citi, Synchrony, and Sound Credit
+Union, plus Amazon order/shipment mail for enriching card charges with item
+names. Accounts are **not** configured in the source: Rook discovers them from
+your own mail at runtime, keyed by institution and the last four the alert
+prints, and names them (for example "Capital One ••1234") until you
+rename them (long press an account).
+
+Adding another institution is a parser plus a routing entry; see
+[Adding an issuer](#adding-an-issuer).
+
+## Requirements
+
+- Flutter (stable, Dart 3.10+)
+- An Android device or emulator (Android 7.0 / API 24+)
+
+## Build and run
+
+```bash
+flutter pub get
+flutter run
+```
+
+To build an installable APK:
+
+```bash
+flutter build apk --release
+flutter install
+```
+
+## First time setup on the phone
+
+1. **Mailbox** (Settings tab):
+   - Set the Gmail address that receives your issuer alerts.
+   - Set a Gmail **app password** (not your normal password). Turn on 2 step
+     verification for the account, then create one at Google Account, Security,
+     App passwords. It is a 16 character code. Note: do not enroll the account in
+     Advanced Protection, which disables app passwords.
+2. **Issuer senders**: tap **Add default issuers** to seed the known issuer
+   addresses, or **Add sender** to add your own. Only mail from these senders is
+   read, so Rook never touches your other email.
+3. **Notification capture** (optional, for real time): tap **Open capture
+   settings** and grant notification access so the push layer runs even when the
+   app is closed.
+
+Pull to refresh, or wait for the periodic background sync. The first sync pulls
+roughly the last five months of issuer mail and rebuilds the ledger from it, so
+the archive in Gmail is the source of truth: a reinstall loses nothing that mail
+still holds.
+
+## Home screen widget
+
+A translucent Glance widget shows net worth and one status mark per account
+(colored by the same certainty rule as the app), with recent transactions and a
+category ramp at larger sizes. It renders from a local snapshot, so it works with
+the app closed and no network.
+
+## Adding an issuer
+
+1. Write `lib/ingest/parsers/<issuer>.dart` implementing `MailParser`. Extract
+   the `last4`, amounts as integer cents, and the issuer's stated date. Return
+   nothing rather than guess.
+2. Register it in `lib/ingest/registry.dart` with `(sender, subject) -> kind`
+   routes, and add the issuer to `institutionDisplayNames` /
+   `institutionAccountTypes` in `lib/ingest/parser.dart`.
+3. Add a redacted fixture and a test in `test/parsers_test.dart` using **fake**
+   amounts, merchants, and card numbers.
+
+## Privacy and security
+
+- Everything runs on the device. Nothing is uploaded.
+- The Gmail app password is held in the Android Keystore (EncryptedShared\
+  Preferences), never in plain preferences or the database.
+- No secrets are committed to this repository; credentials are entered on the
+  device at runtime.
+- No real account numbers, balances, or merchant history belong in the source or
+  tests. Fixtures use fake values.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

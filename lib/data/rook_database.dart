@@ -1,0 +1,821 @@
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:sqlite3_flutter_libs/sqlite3_flutter_libs.dart';
+
+/// The on-device store, hand-written over sqlite3 (no codegen).
+///
+/// Everything Rook knows lives in this single sqlite file on the phone. The
+/// schema mirrors the original backend design; datetimes are stored as UTC
+/// milliseconds and booleans as 0/1. Access is synchronous, which is fine for a
+/// personal-scale ledger.
+class RookDatabase {
+  RookDatabase._(this._db);
+
+  final Database _db;
+
+  static Future<RookDatabase> open({String? overridePath}) async {
+    await applyWorkaroundToOpenSqlite3OnOldAndroidVersions();
+    final String path;
+    if (overridePath != null) {
+      path = overridePath;
+    } else {
+      final dir = await getApplicationDocumentsDirectory();
+      path = p.join(dir.path, 'rook.sqlite');
+    }
+    final db = sqlite3.open(path);
+    db.execute('PRAGMA foreign_keys = ON');
+    db.execute('PRAGMA journal_mode = WAL');
+    final store = RookDatabase._(db);
+    store._migrate();
+    store._applyMigrations();
+    return store;
+  }
+
+  void dispose() => _db.dispose();
+
+  // ── Schema ──────────────────────────────────────────────────────
+  void _migrate() {
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        slug TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        institution TEXT NOT NULL,
+        account_type TEXT NOT NULL,
+        last4 TEXT,
+        alert_floor_cents INTEGER NOT NULL DEFAULT 0,
+        expected_anchor_days INTEGER,
+        statement_close_day INTEGER,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL
+      )''');
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS raw_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT NOT NULL,
+        from_address TEXT,
+        external_id TEXT,
+        body_sha256 TEXT NOT NULL,
+        payload BLOB NOT NULL,
+        received_at INTEGER NOT NULL,
+        stored_at INTEGER NOT NULL,
+        parser_name TEXT,
+        parser_version INTEGER,
+        parsed_at INTEGER,
+        parse_ok INTEGER,
+        parse_error TEXT,
+        UNIQUE(source, external_id)
+      )''');
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES accounts(id),
+        amount_cents INTEGER NOT NULL,
+        occurred_at INTEGER NOT NULL,
+        observed_at INTEGER,
+        posted_at INTEGER,
+        merchant_raw TEXT,
+        merchant TEXT,
+        category TEXT,
+        category_source TEXT NOT NULL DEFAULT 'default',
+        detail TEXT,
+        source TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'provisional',
+        dedupe_key TEXT NOT NULL,
+        raw_message_id INTEGER,
+        upgraded_from_id INTEGER,
+        transfer_group_id INTEGER,
+        is_transfer INTEGER NOT NULL DEFAULT 0,
+        notes TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(account_id, dedupe_key)
+      )''');
+    _db.execute(
+        'CREATE INDEX IF NOT EXISTS ix_txn_account_occurred ON transactions(account_id, occurred_at DESC)');
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS balance_observations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES accounts(id),
+        balance_cents INTEGER NOT NULL,
+        as_of INTEGER NOT NULL,
+        as_of_is_exact INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        raw_message_id INTEGER,
+        reconciled_at INTEGER,
+        drift_cents INTEGER,
+        is_opening INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      )''');
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS transfer_groups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        confidence REAL NOT NULL,
+        auto_matched INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )''');
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS capture_gaps (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        device_id TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        reason TEXT
+      )''');
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS queue_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        account_id INTEGER,
+        ref_table TEXT,
+        ref_id INTEGER,
+        summary TEXT NOT NULL,
+        payload TEXT,
+        resolved_at INTEGER,
+        created_at INTEGER NOT NULL
+      )''');
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS merchant_overrides (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        merchant_norm TEXT NOT NULL UNIQUE,
+        category TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )''');
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS amazon_shipments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id TEXT,
+        amount_cents INTEGER,
+        item_title TEXT NOT NULL,
+        extra_items INTEGER NOT NULL DEFAULT 0,
+        ordered_at INTEGER NOT NULL,
+        raw_message_id INTEGER,
+        matched_txn_id INTEGER,
+        created_at INTEGER NOT NULL,
+        UNIQUE(raw_message_id, item_title)
+      )''');
+    _db.execute(
+        'CREATE INDEX IF NOT EXISTS ix_shipment_unmatched ON amazon_shipments(amount_cents, ordered_at) WHERE matched_txn_id IS NULL');
+  }
+
+  /// One-time data migrations, keyed on PRAGMA user_version so they run once and
+  /// do not clobber later edits.
+  void _applyMigrations() {
+    final version = _db.select('PRAGMA user_version').first.values.first as int;
+    // Columns added after the first release. New tables are handled by the
+    // CREATE ... IF NOT EXISTS in _migrate, so only columns need an ALTER. Fresh
+    // databases already have every column, so each _ensureColumn is a no-op.
+    if (version < 2) {
+      _ensureColumn(
+          'transactions', 'category_source', "TEXT NOT NULL DEFAULT 'default'");
+      _ensureColumn('transactions', 'detail', 'TEXT');
+      _ensureColumn('accounts', 'statement_close_day', 'INTEGER');
+      _ensureColumn(
+          'balance_observations', 'is_opening', 'INTEGER NOT NULL DEFAULT 0');
+      _db.execute('PRAGMA user_version = 2');
+    }
+    if (version < 3) {
+      _ensureColumn('raw_messages', 'from_address', 'TEXT');
+      _db.execute('PRAGMA user_version = 3');
+    }
+    if (version < 5) {
+      // The alert's own timestamp, so same-day transactions have distinct,
+      // real times instead of all sitting at noon.
+      _ensureColumn('transactions', 'observed_at', 'INTEGER');
+      _db.execute('PRAGMA user_version = 5');
+    }
+  }
+
+  /// Adds a column only if it is missing, so the same migration is safe on a
+  /// fresh database (where _migrate already created the column) and on an
+  /// upgraded one (where the table predates it).
+  void _ensureColumn(String table, String column, String ddl) {
+    final cols = _db.select('PRAGMA table_info($table)');
+    final exists = cols.any((r) => r['name'] == column);
+    if (!exists) {
+      _db.execute('ALTER TABLE $table ADD COLUMN $column $ddl');
+    }
+  }
+
+  // ── Accounts ────────────────────────────────────────────────────
+  // Accounts are not seeded: they are discovered from the user's own mail at
+  // runtime (see createAccount), so no account identity lives in the source.
+  ResultSet allAccountRows() =>
+      _db.select('SELECT * FROM accounts ORDER BY id ASC');
+
+  Row? accountRowById(int id) {
+    final r = _db.select('SELECT * FROM accounts WHERE id = ?', [id]);
+    return r.isEmpty ? null : r.first;
+  }
+
+  int? accountIdBySlug(String slug) {
+    final r = _db.select('SELECT id FROM accounts WHERE slug = ?', [slug]);
+    return r.isEmpty ? null : r.first['id'] as int;
+  }
+
+  /// An account matched by institution and the printed last4.
+  int? accountIdByInstitutionLast4(String institution, String last4) {
+    final r = _db.select(
+        'SELECT id FROM accounts WHERE institution = ? AND last4 = ? LIMIT 1',
+        [institution, last4]);
+    return r.isEmpty ? null : r.first['id'] as int;
+  }
+
+  /// The first account of an institution, for messages that state no last4.
+  int? accountIdByInstitution(String institution) {
+    final r = _db.select(
+        'SELECT id FROM accounts WHERE institution = ? ORDER BY id LIMIT 1',
+        [institution]);
+    return r.isEmpty ? null : r.first['id'] as int;
+  }
+
+  /// Creates an account discovered from an email. Defaults to a weekly anchor,
+  /// which the account detail screen can change.
+  int createAccount({
+    required String slug,
+    required String displayName,
+    required String institution,
+    required String accountType,
+    String? last4,
+    int alertFloorCents = 0,
+    int? expectedAnchorDays = 7,
+  }) {
+    _db.execute(
+      'INSERT INTO accounts (slug, display_name, institution, account_type, last4, alert_floor_cents, expected_anchor_days, is_active, created_at) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)',
+      [
+        slug,
+        displayName,
+        institution,
+        accountType,
+        last4,
+        alertFloorCents,
+        expectedAnchorDays,
+        _nowMs(),
+      ],
+    );
+    return _db.lastInsertRowId;
+  }
+
+  void setAccountName(int accountId, String displayName) {
+    _db.execute('UPDATE accounts SET display_name = ? WHERE id = ?',
+        [displayName, accountId]);
+  }
+
+  void setStatementCloseDay(int accountId, int? day) {
+    _db.execute('UPDATE accounts SET statement_close_day = ? WHERE id = ?',
+        [day, accountId]);
+  }
+
+  void setExpectedAnchorDays(int accountId, int? days) {
+    _db.execute('UPDATE accounts SET expected_anchor_days = ? WHERE id = ?',
+        [days, accountId]);
+  }
+
+  // ── Raw messages ────────────────────────────────────────────────
+  bool rawExists(String source, String externalId) {
+    final r = _db.select(
+        'SELECT 1 FROM raw_messages WHERE source = ? AND external_id = ? LIMIT 1',
+        [source, externalId]);
+    return r.isNotEmpty;
+  }
+
+  /// Inserts a raw message. Returns the new id, or null if (source, externalId)
+  /// already existed.
+  int? insertRaw({
+    required String source,
+    String? fromAddress,
+    String? externalId,
+    required String bodySha256,
+    required Uint8List payload,
+    required DateTime receivedAt,
+  }) {
+    if (externalId != null && rawExists(source, externalId)) return null;
+    final now = _nowMs();
+    _db.execute(
+      'INSERT INTO raw_messages (source, from_address, external_id, body_sha256, payload, received_at, stored_at) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [source, fromAddress, externalId, bodySha256, payload, _ms(receivedAt), now],
+    );
+    return _db.lastInsertRowId;
+  }
+
+  /// Per-sender archive statistics, keyed by lower-cased address, for the
+  /// Settings feed-health rows. "parsed" counts messages a real parser handled,
+  /// not marketing mail that was archived and skipped.
+  ResultSet senderStatsRows() => _db.select('''
+      SELECT LOWER(from_address) AS addr,
+             COUNT(*) AS arrived,
+             SUM(CASE WHEN parse_ok = 1 AND parser_name IS NOT NULL AND parser_name != 'no_route' THEN 1 ELSE 0 END) AS parsed,
+             SUM(CASE WHEN parse_ok = 0 THEN 1 ELSE 0 END) AS failed,
+             MAX(received_at) AS last_received,
+             MAX(CASE WHEN parse_ok = 1 AND parser_name IS NOT NULL AND parser_name != 'no_route' THEN parsed_at ELSE NULL END) AS last_parsed
+      FROM raw_messages WHERE from_address IS NOT NULL
+      GROUP BY LOWER(from_address)''');
+
+  int archiveCountFrom(String address) {
+    final r = _db.select(
+        'SELECT COUNT(*) AS c FROM raw_messages WHERE LOWER(from_address) = LOWER(?)',
+        [address]);
+    return r.first['c'] as int;
+  }
+
+  int unparsedBacklogCount() =>
+      _db.select('SELECT COUNT(*) AS c FROM raw_messages WHERE parsed_at IS NULL')
+          .first['c'] as int;
+
+  int neverConfirmedCount() => _db.select('''
+      SELECT COUNT(*) AS c FROM accounts WHERE is_active = 1 AND id NOT IN (
+        SELECT account_id FROM balance_observations WHERE reconciled_at IS NOT NULL)
+      ''').first['c'] as int;
+
+  Row? lastCaptureGap() {
+    final r = _db.select(
+        'SELECT * FROM capture_gaps ORDER BY started_at DESC LIMIT 1');
+    return r.isEmpty ? null : r.first;
+  }
+
+  ResultSet pendingRaw({int limit = 200}) => _db.select(
+      'SELECT * FROM raw_messages WHERE parsed_at IS NULL ORDER BY received_at ASC LIMIT ?',
+      [limit]);
+
+  void markRawParsed(int id,
+      {String? parserName, int? parserVersion, required bool ok, String? error}) {
+    _db.execute(
+      'UPDATE raw_messages SET parsed_at = ?, parse_ok = ?, parser_name = ?, parser_version = ?, parse_error = ? WHERE id = ?',
+      [_nowMs(), ok ? 1 : 0, parserName, parserVersion, error, id],
+    );
+  }
+
+  /// The id of an archived Gmail message that no parser has produced a result
+  /// on yet (parser_name IS NULL), or null. Used to re-parse a message that was
+  /// captured before its parser existed.
+  int? gmailRawIdIfUnparsed(String externalId) {
+    final r = _db.select(
+        "SELECT id FROM raw_messages WHERE source = 'gmail' "
+        "AND external_id = ? AND parser_name IS NULL LIMIT 1",
+        [externalId]);
+    return r.isEmpty ? null : r.first['id'] as int;
+  }
+
+  /// The id of an archived Gmail message that is worth parsing again: either it
+  /// was never parsed, or a previous parse failed. Lets a fixed or newly added
+  /// parser retry messages that failed the first time.
+  int? gmailRawIdIfReparsable(String externalId) {
+    final r = _db.select(
+        "SELECT id FROM raw_messages WHERE source = 'gmail' AND external_id = ? "
+        "AND (parse_ok IS NULL OR parse_ok = 0) LIMIT 1",
+        [externalId]);
+    return r.isEmpty ? null : r.first['id'] as int;
+  }
+
+  // ── Transactions ────────────────────────────────────────────────
+  Row? txnByDedupe(int accountId, String key) {
+    final r = _db.select(
+        'SELECT * FROM transactions WHERE account_id = ? AND dedupe_key = ? LIMIT 1',
+        [accountId, key]);
+    return r.isEmpty ? null : r.first;
+  }
+
+  Row? txnById(int id) {
+    final r = _db.select('SELECT * FROM transactions WHERE id = ?', [id]);
+    return r.isEmpty ? null : r.first;
+  }
+
+  int insertTxn({
+    required int accountId,
+    required int amountCents,
+    required DateTime occurredAt,
+    DateTime? observedAt,
+    DateTime? postedAt,
+    String? merchantRaw,
+    String? merchant,
+    String? category,
+    String categorySource = 'default',
+    String? detail,
+    required String source,
+    String status = 'provisional',
+    required String dedupeKey,
+    int? rawMessageId,
+    bool isTransfer = false,
+  }) {
+    final now = _nowMs();
+    _db.execute(
+      'INSERT INTO transactions (account_id, amount_cents, occurred_at, observed_at, posted_at, merchant_raw, merchant, category, category_source, detail, source, status, dedupe_key, raw_message_id, is_transfer, created_at, updated_at) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        accountId,
+        amountCents,
+        _ms(occurredAt),
+        _msn(observedAt),
+        _msn(postedAt),
+        merchantRaw,
+        merchant,
+        category,
+        categorySource,
+        detail,
+        source,
+        status,
+        dedupeKey,
+        rawMessageId,
+        isTransfer ? 1 : 0,
+        now,
+        now,
+      ],
+    );
+    return _db.lastInsertRowId;
+  }
+
+  void upgradeTxn(int id,
+      {String? merchantRaw,
+      String? merchant,
+      required DateTime occurredAt,
+      required String source,
+      int? rawMessageId}) {
+    _db.execute(
+      'UPDATE transactions SET merchant_raw = ?, merchant = ?, occurred_at = ?, source = ?, raw_message_id = ?, updated_at = ? WHERE id = ?',
+      [merchantRaw, merchant, _ms(occurredAt), source, rawMessageId, _nowMs(), id],
+    );
+  }
+
+  void updateTxnFields(int id,
+      {String? category, String? merchant, String? notes, bool? isTransfer}) {
+    final sets = <String>[];
+    final args = <Object?>[];
+    if (category != null) {
+      sets.add('category = ?');
+      args.add(category);
+    }
+    if (merchant != null) {
+      sets.add('merchant = ?');
+      args.add(merchant);
+    }
+    if (notes != null) {
+      sets.add('notes = ?');
+      args.add(notes);
+    }
+    if (isTransfer != null) {
+      sets.add('is_transfer = ?');
+      args.add(isTransfer ? 1 : 0);
+    }
+    if (sets.isEmpty) return;
+    sets.add('updated_at = ?');
+    args.add(_nowMs());
+    args.add(id);
+    _db.execute('UPDATE transactions SET ${sets.join(', ')} WHERE id = ?', args);
+  }
+
+  // ── Categories and overrides ────────────────────────────────────
+  void setTxnCategory(int id, String category, String categorySource) {
+    _db.execute(
+      'UPDATE transactions SET category = ?, category_source = ?, updated_at = ? WHERE id = ?',
+      [category, categorySource, _nowMs(), id],
+    );
+  }
+
+  void setTxnDetail(int id, String detail, String categorySource) {
+    _db.execute(
+      'UPDATE transactions SET detail = ?, category_source = ?, updated_at = ? WHERE id = ?',
+      [detail, categorySource, _nowMs(), id],
+    );
+  }
+
+  /// All saved merchant corrections, keyed by upper-cased normalized merchant
+  /// so the category engine can look them up case-insensitively.
+  Map<String, String> allMerchantOverrides() {
+    final out = <String, String>{};
+    for (final r in _db.select('SELECT merchant_norm, category FROM merchant_overrides')) {
+      out[(r['merchant_norm'] as String).toUpperCase()] = r['category'] as String;
+    }
+    return out;
+  }
+
+  /// Writes or updates a correction. A second correction for the same merchant
+  /// updates in place rather than inserting a duplicate.
+  void upsertMerchantOverride(String merchantNorm, String category) {
+    _db.execute(
+      'INSERT INTO merchant_overrides (merchant_norm, category, created_at) VALUES (?, ?, ?) '
+      'ON CONFLICT(merchant_norm) DO UPDATE SET category = excluded.category',
+      [merchantNorm, category, _nowMs()],
+    );
+  }
+
+  int countTxnsForMerchant(String merchantNorm) {
+    final r = _db.select(
+      'SELECT COUNT(*) AS c FROM transactions WHERE UPPER(merchant) = UPPER(?)',
+      [merchantNorm],
+    );
+    return r.first['c'] as int;
+  }
+
+  /// Applies a category to every row of a merchant, as a user correction.
+  /// Returns how many rows changed.
+  int recategorizeMerchant(String merchantNorm, String category) {
+    _db.execute(
+      "UPDATE transactions SET category = ?, category_source = 'user', updated_at = ? WHERE UPPER(merchant) = UPPER(?)",
+      [category, _nowMs(), merchantNorm],
+    );
+    return _db.updatedRows;
+  }
+
+  /// Rows whose category came from a rule or the default, the only rows a rule
+  /// table change may re-categorize. User corrections are never touched.
+  ResultSet recategorizableTxns() => _db.select(
+      "SELECT * FROM transactions WHERE category_source IN ('rule', 'default')");
+
+  int defaultedCountSince(DateTime start) {
+    final r = _db.select(
+      "SELECT COUNT(*) AS c FROM transactions WHERE category_source = 'default' AND is_transfer = 0 AND occurred_at >= ?",
+      [_ms(start)],
+    );
+    return r.first['c'] as int;
+  }
+
+  // ── Amazon shipments (enrichment) ───────────────────────────────
+  void insertShipment({
+    String? orderId,
+    int? amountCents,
+    required String itemTitle,
+    int extraItems = 0,
+    required DateTime orderedAt,
+    int? rawMessageId,
+  }) {
+    _db.execute(
+      'INSERT OR IGNORE INTO amazon_shipments (order_id, amount_cents, item_title, extra_items, ordered_at, raw_message_id, created_at) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [orderId, amountCents, itemTitle, extraItems, _ms(orderedAt), rawMessageId, _nowMs()],
+    );
+  }
+
+  /// Unmatched shipments with a stated amount, within a day window either side
+  /// of [around], newest orders first. Shipments older than 30 days are ignored
+  /// so matching does not retry forever.
+  ResultSet unmatchedShipmentsNear(DateTime around, Duration window, DateTime cutoff) =>
+      _db.select(
+        'SELECT * FROM amazon_shipments WHERE matched_txn_id IS NULL AND amount_cents IS NOT NULL '
+        'AND ordered_at >= ? AND ordered_at >= ? AND ordered_at <= ? ORDER BY ordered_at DESC',
+        [_ms(cutoff), _ms(around.subtract(window)), _ms(around.add(window))],
+      );
+
+  void markShipmentMatched(int shipmentId, int txnId) {
+    _db.execute('UPDATE amazon_shipments SET matched_txn_id = ? WHERE id = ?',
+        [txnId, shipmentId]);
+  }
+
+  void setTxnStatus(int id, String status) {
+    _db.execute(
+        'UPDATE transactions SET status = ?, updated_at = ? WHERE id = ?',
+        [status, _nowMs(), id]);
+  }
+
+  /// Moves a boundary transaction just past the observation edge so it falls
+  /// into the next reconciliation window instead of this one.
+  void shiftTxnOccurredAt(int id, DateTime occurredAt) {
+    _db.execute(
+        'UPDATE transactions SET occurred_at = ?, updated_at = ? WHERE id = ?',
+        [_ms(occurredAt), _nowMs(), id]);
+  }
+
+  ResultSet queryTxns({
+    int? accountId,
+    bool includeTransfers = false,
+    String? status,
+    DateTime? from,
+    DateTime? to,
+    int limit = 500,
+  }) {
+    final where = <String>[];
+    final args = <Object?>[];
+    if (accountId != null) {
+      where.add('account_id = ?');
+      args.add(accountId);
+    }
+    if (status != null) {
+      where.add('status = ?');
+      args.add(status);
+    }
+    if (from != null) {
+      where.add('occurred_at >= ?');
+      args.add(_ms(from));
+    }
+    if (to != null) {
+      where.add('occurred_at <= ?');
+      args.add(_ms(to));
+    }
+    if (!includeTransfers) where.add('is_transfer = 0');
+    final clause = where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}';
+    args.add(limit);
+    // Order by the alert's real time where known, so same-day rows sort by when
+    // they actually happened rather than all sitting at the stated date's noon.
+    return _db.select(
+        'SELECT * FROM transactions $clause ORDER BY COALESCE(observed_at, occurred_at) DESC LIMIT ?',
+        args);
+  }
+
+  int sumAmounts(int accountId, {DateTime? after}) {
+    final args = <Object?>[accountId];
+    var sql =
+        "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM transactions WHERE account_id = ? AND status != 'voided'";
+    if (after != null) {
+      sql += ' AND occurred_at > ?';
+      args.add(_ms(after));
+    }
+    return _db.select(sql, args).first['s'] as int;
+  }
+
+  DateTime? lastTxnAt(int accountId) {
+    final r = _db.select(
+        "SELECT MAX(occurred_at) AS m FROM transactions "
+        "WHERE account_id = ? AND status != 'voided'",
+        [accountId]);
+    return _dt(r.first['m']);
+  }
+
+  ResultSet txnsBetween(int accountId, DateTime start, DateTime end) => _db.select(
+      'SELECT * FROM transactions WHERE account_id = ? AND occurred_at > ? AND occurred_at <= ?',
+      [accountId, _ms(start), _ms(end)]);
+
+  ResultSet transferPool(DateTime around, Duration window) => _db.select(
+        'SELECT * FROM transactions WHERE transfer_group_id IS NULL AND is_transfer = 0 AND occurred_at >= ? AND occurred_at <= ?',
+        [_ms(around.subtract(window)), _ms(around.add(window))],
+      );
+
+  // ── Balance observations ────────────────────────────────────────
+  int insertObservation({
+    required int accountId,
+    required int balanceCents,
+    required DateTime asOf,
+    required bool asOfIsExact,
+    required String source,
+    int? rawMessageId,
+  }) {
+    _db.execute(
+      'INSERT INTO balance_observations (account_id, balance_cents, as_of, as_of_is_exact, source, raw_message_id, created_at) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [accountId, balanceCents, _ms(asOf), asOfIsExact ? 1 : 0, source, rawMessageId, _nowMs()],
+    );
+    return _db.lastInsertRowId;
+  }
+
+  Row? latestObservation(int accountId) {
+    final r = _db.select(
+        'SELECT * FROM balance_observations WHERE account_id = ? ORDER BY as_of DESC LIMIT 1',
+        [accountId]);
+    return r.isEmpty ? null : r.first;
+  }
+
+  Row? latestReconciledObservation(int accountId) {
+    final r = _db.select(
+        'SELECT * FROM balance_observations WHERE account_id = ? AND reconciled_at IS NOT NULL ORDER BY as_of DESC LIMIT 1',
+        [accountId]);
+    return r.isEmpty ? null : r.first;
+  }
+
+  DateTime? lastReconciledAt(int accountId) {
+    final r = _db.select(
+        'SELECT MAX(reconciled_at) AS m FROM balance_observations WHERE account_id = ?',
+        [accountId]);
+    return _dt(r.first['m']);
+  }
+
+  void markObservationReconciled(int id, int driftCents) {
+    _db.execute(
+      'UPDATE balance_observations SET reconciled_at = ?, drift_cents = ? WHERE id = ?',
+      [_nowMs(), driftCents, id],
+    );
+  }
+
+  /// Flags an observation as the account's opening reconcile, so its adjustment
+  /// is excluded from the drift baseline and labeled in history.
+  void markObservationOpening(int id) {
+    _db.execute(
+        'UPDATE balance_observations SET is_opening = 1 WHERE id = ?', [id]);
+  }
+
+  /// Reconciled observations for an account, newest first, for the reconcile
+  /// history view. Opening observations carry is_opening = 1.
+  ResultSet reconcileHistory(int accountId, {int limit = 24}) => _db.select(
+        'SELECT * FROM balance_observations WHERE account_id = ? AND reconciled_at IS NOT NULL '
+        'ORDER BY as_of DESC LIMIT ?',
+        [accountId, limit],
+      );
+
+  /// Non-opening drift figures for an account, newest first, for the rolling
+  /// baseline. The opening adjustment is excluded so it cannot poison the mean.
+  List<int> recentDrift(int accountId, {int limit = 12}) {
+    final rows = _db.select(
+      'SELECT drift_cents FROM balance_observations WHERE account_id = ? '
+      'AND reconciled_at IS NOT NULL AND is_opening = 0 AND drift_cents IS NOT NULL '
+      'ORDER BY as_of DESC LIMIT ?',
+      [accountId, limit],
+    );
+    return [for (final r in rows) r['drift_cents'] as int];
+  }
+
+  // ── Transfer groups ─────────────────────────────────────────────
+  int createTransferGroup(double confidence, bool autoMatched) {
+    _db.execute(
+      'INSERT INTO transfer_groups (confidence, auto_matched, created_at) VALUES (?, ?, ?)',
+      [confidence, autoMatched ? 1 : 0, _nowMs()],
+    );
+    return _db.lastInsertRowId;
+  }
+
+  void assignTransferGroup(int txnId, int groupId) {
+    _db.execute(
+      'UPDATE transactions SET transfer_group_id = ?, is_transfer = 1, updated_at = ? WHERE id = ?',
+      [groupId, _nowMs(), txnId],
+    );
+  }
+
+  // ── Capture gaps ────────────────────────────────────────────────
+  bool gapExists(String deviceId, DateTime startedAt) {
+    final r = _db.select(
+        'SELECT 1 FROM capture_gaps WHERE device_id = ? AND started_at = ? LIMIT 1',
+        [deviceId, _ms(startedAt)]);
+    return r.isNotEmpty;
+  }
+
+  void insertGap(
+      {required String deviceId,
+      required DateTime startedAt,
+      DateTime? endedAt,
+      String? reason}) {
+    _db.execute(
+      'INSERT INTO capture_gaps (device_id, started_at, ended_at, reason) VALUES (?, ?, ?, ?)',
+      [deviceId, _ms(startedAt), _msn(endedAt), reason],
+    );
+  }
+
+  // ── Queue ───────────────────────────────────────────────────────
+  void insertQueue({
+    required String kind,
+    int? accountId,
+    required String summary,
+    String? payload,
+    String? refTable,
+    int? refId,
+  }) {
+    _db.execute(
+      'INSERT INTO queue_items (kind, account_id, ref_table, ref_id, summary, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [kind, accountId, refTable, refId, summary, payload, _nowMs()],
+    );
+  }
+
+  /// Whether an unresolved queue item already points at this reference, so a
+  /// repeated failure (a still-broken parser retried each sync) does not pile up
+  /// duplicate items.
+  bool hasOpenQueueRef(String kind, int refId) {
+    final r = _db.select(
+        'SELECT 1 FROM queue_items WHERE kind = ? AND ref_id = ? AND resolved_at IS NULL LIMIT 1',
+        [kind, refId]);
+    return r.isNotEmpty;
+  }
+
+  /// Resolves any open queue item pointing at this reference, e.g. a
+  /// parse_failure that a fixed parser has now succeeded on.
+  void resolveOpenQueueRef(String kind, int refId) {
+    _db.execute(
+      'UPDATE queue_items SET resolved_at = ? WHERE kind = ? AND ref_id = ? AND resolved_at IS NULL',
+      [_nowMs(), kind, refId],
+    );
+  }
+
+  ResultSet openQueueRows() => _db.select(
+      'SELECT * FROM queue_items WHERE resolved_at IS NULL ORDER BY created_at DESC');
+
+  /// The parse outcome flag of a raw message (1 ok, 0 failed, null unparsed).
+  int? rawParseOk(int rawId) {
+    final r = _db.select('SELECT parse_ok FROM raw_messages WHERE id = ?', [rawId]);
+    return r.isEmpty ? null : r.first['parse_ok'] as int?;
+  }
+
+  bool hasOpenQueue(String kind, int accountId) {
+    final r = _db.select(
+        'SELECT 1 FROM queue_items WHERE kind = ? AND account_id = ? AND resolved_at IS NULL LIMIT 1',
+        [kind, accountId]);
+    return r.isNotEmpty;
+  }
+
+  void resolveQueue(int id) {
+    _db.execute(
+        'UPDATE queue_items SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL',
+        [_nowMs(), id]);
+  }
+
+  int openQueueCount() =>
+      _db.select('SELECT COUNT(*) AS c FROM queue_items WHERE resolved_at IS NULL')
+          .first['c'] as int;
+
+  // ── Helpers ─────────────────────────────────────────────────────
+  static int _nowMs() => DateTime.now().toUtc().millisecondsSinceEpoch;
+  static int _ms(DateTime dt) => dt.toUtc().millisecondsSinceEpoch;
+  static int? _msn(DateTime? dt) => dt?.toUtc().millisecondsSinceEpoch;
+  static DateTime? _dt(Object? v) {
+    if (v == null) return null;
+    return DateTime.fromMillisecondsSinceEpoch(v as int, isUtc: true);
+  }
+}

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Native layer strings. User facing text on the Kotlin side lives here
+     rather than in inline literals, mirroring the localization rule on the
+     Flutter side. -->
+<resources>
+    <string name="app_name">Rook</string>
+    <string name="capture_service_label">Rook notification capture</string>
+    <string name="widget_description">Net worth and account status at a glance</string>
+</resources>

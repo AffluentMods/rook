@@ -1,0 +1,784 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import '../core/categorize.dart';
+import '../core/dedupe.dart';
+import '../core/merchants.dart';
+import '../core/reconcile.dart';
+import '../core/transfers.dart';
+import '../core/txn_view.dart';
+import '../ingest/email_view.dart';
+import '../ingest/parser.dart';
+import '../ingest/parsers/amazon_enrichment.dart';
+import '../ingest/registry.dart';
+import '../models/account.dart';
+import '../models/category.dart';
+import '../models/health.dart';
+import '../models/queue_item.dart';
+import '../models/reconcile_result.dart';
+import '../models/spend_summary.dart';
+import '../models/transaction.dart';
+import 'rook_database.dart';
+
+/// The on-device ledger: screen-facing queries returning domain models, plus
+/// the ingest pipeline (dedupe write-through, event-driven reconciliation, and
+/// transfer matching) built on the core engine.
+class LedgerRepository {
+  LedgerRepository(this.db);
+
+  final RookDatabase db;
+
+  /// Reconcile results produced since the last drain, so a foreground sync can
+  /// present the result sheet for anything that changed. Background syncs simply
+  /// never drain it.
+  final List<ReconcileResult> _reconcileBuffer = [];
+
+  /// Returns and clears the buffered reconcile results.
+  List<ReconcileResult> drainReconcileResults() {
+    final out = List<ReconcileResult>.from(_reconcileBuffer);
+    _reconcileBuffer.clear();
+    return out;
+  }
+
+  // ── Screen-facing reads ─────────────────────────────────────────
+  List<Account> accountsWithBalances() {
+    final now = DateTime.now().toUtc();
+    return [for (final r in db.allAccountRows()) _accountFromRow(r, now)];
+  }
+
+  List<LedgerTransaction> transactions({
+    int? accountId,
+    bool includeTransfers = false,
+    String? status,
+    DateTime? from,
+    DateTime? to,
+  }) {
+    final rows = db.queryTxns(
+      accountId: accountId,
+      includeTransfers: includeTransfers,
+      status: status,
+      from: from,
+      to: to,
+    );
+    return [for (final r in rows) _txnFromRow(r)];
+  }
+
+  SpendSummary spendSummary({DateTime? from, DateTime? to}) {
+    final now = DateTime.now();
+    final start = from ?? DateTime(now.year, now.month, 1);
+    final end = to ?? now;
+    final rows = db.queryTxns(
+        from: start, to: end, includeTransfers: false, limit: 5000);
+    final byCategory = <String?, int>{};
+    var total = 0;
+    for (final r in rows) {
+      final amount = r['amount_cents'] as int;
+      if (amount >= 0) continue; // spending only
+      final category = r['category'] as String?;
+      // Transfers and reconciliation drift are not spending.
+      if (category == Category.transfer.slug ||
+          category == Category.unattributed.slug) {
+        continue;
+      }
+      byCategory[category] = (byCategory[category] ?? 0) + amount;
+      total += amount;
+    }
+    final categories = [
+      for (final e in byCategory.entries)
+        SpendCategory(category: e.key, amountCents: e.value)
+    ];
+    return SpendSummary(
+      currency: 'USD',
+      totalCents: total,
+      categories: categories,
+      from: start,
+      to: end,
+    );
+  }
+
+  List<QueueItem> openQueue() {
+    return [
+      for (final r in db.openQueueRows())
+        QueueItem(
+          id: r['id'] as int,
+          kind: QueueKind.fromSlug(r['kind'] as String?),
+          summary: r['summary'] as String,
+          createdAt: _dt(r['created_at']),
+          accountId: r['account_id'] as int?,
+          payload: _decodePayload(r['payload'] as String?),
+        )
+    ];
+  }
+
+  void resolveQueue(int id) => db.resolveQueue(id);
+
+  /// Renames an account, so an auto-created name ("Capital One ••1234") can be
+  /// changed to whatever the user calls it.
+  void renameAccount(int id, String name) => db.setAccountName(id, name);
+
+  /// Resolves stale parse-failure queue items whose message has since parsed
+  /// (after a parser fix or a newly added sender), including legacy items that
+  /// predate reference tracking by reading the raw message id from the payload.
+  void pruneParseFailureQueue() {
+    for (final r in db.openQueueRows()) {
+      if (r['kind'] != 'parse_failure') continue;
+      var rid = r['ref_id'] as int?;
+      if (rid == null) {
+        final payload = _decodePayload(r['payload'] as String?);
+        final v = payload?['raw_message_id'];
+        if (v is int) rid = v;
+      }
+      if (rid != null && db.rawParseOk(rid) == 1) {
+        db.resolveQueue(r['id'] as int);
+      }
+    }
+  }
+
+  void updateTransaction(
+    int id, {
+    String? category,
+    String? merchant,
+    String? notes,
+    bool? isTransfer,
+  }) {
+    db.updateTxnFields(id,
+        category: category,
+        merchant: merchant,
+        notes: notes,
+        isTransfer: isTransfer);
+  }
+
+  /// How many transactions carry [merchantNorm], for the live blast-radius count
+  /// on the correction sheet.
+  int merchantCorrectionCount(String merchantNorm) =>
+      db.countTxnsForMerchant(merchantNorm);
+
+  /// Applies a category correction. With [applyToMerchant] the correction is
+  /// remembered as a merchant override that beats the rule table and updates
+  /// every matching row; otherwise only this one transaction changes. Returns
+  /// how many rows were affected.
+  int correctCategory(
+    int txnId,
+    Category category, {
+    required bool applyToMerchant,
+    String? merchantNorm,
+  }) {
+    if (applyToMerchant && merchantNorm != null && merchantNorm.isNotEmpty) {
+      db.upsertMerchantOverride(merchantNorm, category.slug);
+      return db.recategorizeMerchant(merchantNorm, category.slug);
+    }
+    db.setTxnCategory(txnId, category.slug, CategorySource.user.slug);
+    return 1;
+  }
+
+  /// Re-runs the rule table and overrides over rows that a rule or the default
+  /// assigned, upgrading any that now match a more specific rule or override.
+  /// User corrections and transfers are never touched, and a row is never
+  /// downgraded to the default, so an ACH-memo income row survives a re-run.
+  void recategorizeFromRules() {
+    final overrides = db.allMerchantOverrides();
+    for (final r in db.recategorizableTxns()) {
+      if ((r['is_transfer'] as int) == 1) continue;
+      final result = categorize(r['merchant'] as String?, null, overrides: overrides);
+      if (result.source == CategorySource.defaulted) continue;
+      final current = r['category'] as String?;
+      if (current == result.category.slug) continue;
+      db.setTxnCategory(r['id'] as int, result.category.slug, result.source.slug);
+    }
+  }
+
+  /// Count of rows the catch-all categorized this calendar month, for the
+  /// Settings rule-coverage line.
+  int defaultedThisMonth() {
+    final now = DateTime.now();
+    return db.defaultedCountSince(DateTime(now.year, now.month, 1));
+  }
+
+  /// How many archived messages already exist from an address, for the live
+  /// match count in the add-sender sheet.
+  int archiveMatchCount(String address) => db.archiveCountFrom(address);
+
+  static const Duration _senderSilenceThreshold = Duration(days: 14);
+
+  /// Per-sender feed health for the configured senders, using the same status
+  /// vocabulary as the rest of the app.
+  List<SenderHealth> senderHealth(List<String> configured) {
+    final stats = <String, Row>{};
+    for (final r in db.senderStatsRows()) {
+      stats[(r['addr'] as String)] = r;
+    }
+    final now = DateTime.now();
+    return [
+      for (final address in configured)
+        _senderHealthFor(address, stats[address.toLowerCase()], now),
+    ];
+  }
+
+  SenderHealth _senderHealthFor(String address, Row? row, DateTime now) {
+    if (row == null) {
+      return SenderHealth(
+          address: address,
+          state: SenderState.waiting,
+          arrived: 0,
+          parsed: 0,
+          failed: 0);
+    }
+    final arrived = (row['arrived'] as int?) ?? 0;
+    final parsed = (row['parsed'] as int?) ?? 0;
+    final failed = (row['failed'] as int?) ?? 0;
+    final lastReceived = _dtn(row['last_received']);
+    SenderState state;
+    int? silentDays;
+    if (arrived == 0) {
+      state = SenderState.waiting;
+    } else if (parsed == 0 && failed > 0) {
+      state = SenderState.failing;
+    } else if (parsed == 0) {
+      state = SenderState.waiting; // only marketing seen so far
+    } else {
+      final days = lastReceived == null ? 0 : now.difference(lastReceived).inDays;
+      if (days > _senderSilenceThreshold.inDays) {
+        state = SenderState.silent;
+        silentDays = days;
+      } else {
+        state = SenderState.ok;
+      }
+    }
+    return SenderHealth(
+      address: address,
+      state: state,
+      arrived: arrived,
+      parsed: parsed,
+      failed: failed,
+      lastActivity: lastReceived,
+      silentDays: silentDays,
+    );
+  }
+
+  /// The five figures that say whether the ledger can be trusted.
+  LedgerHealth ledgerHealth() {
+    final gap = db.lastCaptureGap();
+    // Guard against a gap row stamped at (or near) the epoch, which the native
+    // layer can emit with a zero timestamp and which otherwise renders as an
+    // absurd "20000 days ago".
+    var gapStart = gap == null ? null : _dt(gap['started_at']);
+    if (gapStart != null && gapStart.isBefore(DateTime(2020))) gapStart = null;
+    return LedgerHealth(
+      unparsedBacklog: db.unparsedBacklogCount(),
+      openQueue: db.openQueueCount(),
+      defaultedThisMonth: defaultedThisMonth(),
+      neverConfirmed: db.neverConfirmedCount(),
+      lastGapStart: gapStart,
+      lastGapEnd: gapStart == null ? null : _dtn(gap!['ended_at']),
+    );
+  }
+
+  // ── Ingest pipeline ─────────────────────────────────────────────
+  /// Archives an email and parses it. Returns true if a new message was stored
+  /// (false if it was a duplicate).
+  bool ingestEmail({
+    required String externalId,
+    required Uint8List rawBytes,
+    required EmailView email,
+    required ParserRegistry registry,
+  }) {
+    final rawId = db.insertRaw(
+      source: 'gmail',
+      fromAddress: email.fromAddress,
+      externalId: externalId,
+      bodySha256: sha256.convert(rawBytes).toString(),
+      payload: rawBytes,
+      receivedAt: email.date,
+    );
+    if (rawId == null) return false; // duplicate
+    _parseEmail(rawId, email, registry);
+    return true;
+  }
+
+  /// Re-runs parsing over an already-archived email, for example after a parser
+  /// is written or its version bumped. Idempotent through the dedupe path.
+  void reapplyEmail(int rawId, EmailView email, ParserRegistry registry) =>
+      _parseEmail(rawId, email, registry);
+
+  void _parseEmail(int rawId, EmailView email, ParserRegistry registry) {
+    // Amazon order and shipment mail feeds enrichment, not the ledger.
+    if (registry.isAmazonSender(email.fromAddress)) {
+      _ingestAmazon(rawId, email);
+      db.markRawParsed(rawId, parserName: 'amazon', ok: true);
+      return;
+    }
+
+    final match = registry.route(email.fromAddress, email.subject);
+    if (match == null) {
+      // A known issuer's marketing or servicing mail (unrecognized subject) is
+      // a quiet no-op. A sender we route for at all is marked parsed so it is
+      // not retried; a sender with no parser keeps parser_name null so a later
+      // run can pick it up.
+      if (registry.senderKnown(email.fromAddress)) {
+        db.markRawParsed(rawId, parserName: 'no_route', ok: true);
+      } else {
+        db.markRawParsed(rawId, ok: true);
+      }
+      return;
+    }
+
+    final parser = match.parser;
+    try {
+      final result = parser.parse(email, match.kind);
+      _applyParseResult(result,
+          institution: parser.institution,
+          source: 'email',
+          rawMessageId: rawId,
+          observedAt: email.date);
+      db.markRawParsed(rawId,
+          parserName: parser.institution, parserVersion: parser.version, ok: true);
+      // A previous failure on this message, if any, is now resolved.
+      db.resolveOpenQueueRef('parse_failure', rawId);
+    } on ParseError catch (e) {
+      db.markRawParsed(rawId,
+          parserName: parser.institution, ok: false, error: e.message);
+      // One open item per message: a still-broken parser retried each sync must
+      // not pile up duplicates.
+      if (!db.hasOpenQueueRef('parse_failure', rawId)) {
+        db.insertQueue(
+          kind: 'parse_failure',
+          refTable: 'raw_messages',
+          refId: rawId,
+          summary: 'Could not parse: ${email.subject}',
+          payload: jsonEncode(
+              {'subject': email.subject, 'reason': e.message, 'raw_message_id': rawId}),
+        );
+      }
+    }
+  }
+
+  /// Parses an Amazon order or shipment email into shipment rows for later
+  /// enrichment. Never creates a transaction: the card issuer makes the charge.
+  void _ingestAmazon(int rawId, EmailView email) {
+    var added = false;
+    for (final s in AmazonEnrichmentParser().parse(email)) {
+      db.insertShipment(
+        orderId: s.orderId,
+        amountCents: s.amountCents,
+        itemTitle: s.itemTitle,
+        extraItems: s.extraItems,
+        orderedAt: s.orderedAt,
+        rawMessageId: rawId,
+      );
+      added = true;
+    }
+    // A shipment can arrive after its charge, so retry recent Amazon rows that
+    // are still without a detail line.
+    if (added) _enrichRecentAmazonTxns();
+  }
+
+  /// Attaches an Amazon item title to a card transaction when an unmatched
+  /// shipment matches on amount and falls within five days. The merchant stays
+  /// Amazon; the item title becomes the detail line. Idempotent: a matched
+  /// shipment is skipped, and a transaction that already has a detail is left
+  /// alone. Shipments older than 30 days are ignored so matching does not retry
+  /// forever.
+  void _enrichAmazonTxn(int txnId, int amountCents, DateTime occurredAt) {
+    final cutoff = DateTime.now().toUtc().subtract(const Duration(days: 30));
+    final rows = db.unmatchedShipmentsNear(
+        occurredAt, const Duration(days: 5), cutoff);
+    for (final s in rows) {
+      final shipmentAmount = s['amount_cents'] as int?;
+      if (shipmentAmount == null) continue;
+      if (shipmentAmount.abs() != amountCents.abs()) continue;
+      // Store the item title as data; the "and N more" join for multi-item
+      // shipments is composed at display time so it stays localizable.
+      db.setTxnDetail(txnId, s['item_title'] as String, CategorySource.enrichment.slug);
+      db.markShipmentMatched(s['id'] as int, txnId);
+      return;
+    }
+  }
+
+  void _enrichRecentAmazonTxns() {
+    final now = DateTime.now();
+    final rows = db.queryTxns(
+        from: DateTime(now.year, now.month - 1, now.day),
+        to: now,
+        includeTransfers: false,
+        limit: 500);
+    for (final r in rows) {
+      if (r['merchant'] != 'Amazon') continue;
+      if ((r['detail'] as String?) != null) continue;
+      _enrichAmazonTxn(
+          r['id'] as int, r['amount_cents'] as int, _dt(r['occurred_at']));
+    }
+  }
+
+  /// Archives a push capture. Push template parsing is a stub, so the capture
+  /// is stored and marked parsed with nothing extracted yet.
+  bool ingestPush(Map<String, dynamic> capture) {
+    final uuid = (capture['uuid'] ?? '').toString();
+    if (uuid.isEmpty) return false;
+    final payloadJson = jsonEncode(capture);
+    final bytes = Uint8List.fromList(utf8.encode(payloadJson));
+    final capturedAt = capture['capturedAt'];
+    final received = capturedAt is int
+        ? DateTime.fromMillisecondsSinceEpoch(capturedAt, isUtc: true)
+        : DateTime.now().toUtc();
+    final rawId = db.insertRaw(
+      source: 'push',
+      externalId: uuid,
+      bodySha256: sha256.convert(bytes).toString(),
+      payload: bytes,
+      receivedAt: received,
+    );
+    if (rawId == null) return false;
+    db.markRawParsed(rawId, parserName: 'push', ok: true);
+    return true;
+  }
+
+  /// Records a capture-gap marker uploaded by the native layer.
+  void ingestGap(Map<String, dynamic> gap) {
+    final deviceId = (gap['deviceId'] ?? 'device').toString();
+    final startedMs = gap['startedAt'];
+    if (startedMs is! int) return;
+    final started = DateTime.fromMillisecondsSinceEpoch(startedMs, isUtc: true);
+    if (db.gapExists(deviceId, started)) return;
+    final endedMs = gap['endedAt'];
+    db.insertGap(
+      deviceId: deviceId,
+      startedAt: started,
+      endedAt: endedMs is int
+          ? DateTime.fromMillisecondsSinceEpoch(endedMs, isUtc: true)
+          : null,
+      reason: gap['reason'] as String?,
+    );
+  }
+
+  /// Resolves the account for a parsed row, creating one from the email if it is
+  /// not yet known. This is what keeps account identity (last4s, names) out of
+  /// the source: accounts are discovered from the user's own mail at runtime.
+  int _resolveAccount(String institution, String? last4) {
+    final existing = last4 != null
+        ? db.accountIdByInstitutionLast4(institution, last4)
+        : db.accountIdByInstitution(institution);
+    if (existing != null) return existing;
+    final slug = last4 != null ? '${institution}_$last4' : institution;
+    final name = last4 != null
+        ? '${institutionDisplayName(institution)} ••$last4'
+        : institutionDisplayName(institution);
+    return db.createAccount(
+      slug: slug,
+      displayName: name,
+      institution: institution,
+      accountType: institutionAccountType(institution),
+      last4: last4,
+    );
+  }
+
+  void _applyParseResult(ParseResult result,
+      {required String institution,
+      required String source,
+      required int rawMessageId,
+      required DateTime observedAt}) {
+    final overrides = db.allMerchantOverrides();
+    for (final pt in result.transactions) {
+      final accountId = _resolveAccount(institution, pt.last4);
+      final merch = normalizeMerchant(pt.merchantRaw);
+      // A stable issuer reference makes the strongest dedupe key; otherwise
+      // bucket by the alert's real time, not the stated date's noon, so two
+      // same-day same-amount purchases stay distinct while a push and its email
+      // for one purchase (seconds apart) still collapse.
+      final key = pt.externalId != null
+          ? dedupeKeyExternal(accountId, pt.externalId!)
+          : dedupeKey(accountId, pt.amountCents, observedAt, merch);
+
+      // A payment is a transfer, categorized as such; everything else runs the
+      // category engine over the normalized merchant and the raw description.
+      final String category;
+      final String categorySource;
+      if (pt.isPayment) {
+        category = Category.transfer.slug;
+        categorySource = CategorySource.rule.slug;
+      } else {
+        final result = categorize(merch, pt.descriptionRaw, overrides: overrides);
+        category = result.category.slug;
+        categorySource = result.source.slug;
+      }
+
+      final existing = db.txnByDedupe(accountId, key);
+      if (existing == null) {
+        final id = db.insertTxn(
+          accountId: accountId,
+          amountCents: pt.amountCents,
+          occurredAt: pt.occurredAt,
+          observedAt: observedAt,
+          postedAt: pt.isPending ? null : pt.occurredAt,
+          merchantRaw: pt.merchantRaw,
+          merchant: merch,
+          category: category,
+          categorySource: categorySource,
+          source: source,
+          status: pt.isPending ? 'provisional' : 'confirmed',
+          dedupeKey: key,
+          rawMessageId: rawMessageId,
+          isTransfer: pt.isPayment,
+        );
+        // A payment is already a transfer; otherwise look for a matching leg.
+        if (!pt.isPayment) _matchTransfers(id);
+        if (merch == 'Amazon') {
+          _enrichAmazonTxn(id, pt.amountCents, pt.occurredAt);
+        }
+      } else if (sourceWins(source, existing['source'] as String)) {
+        db.upgradeTxn(
+          existing['id'] as int,
+          merchantRaw: pt.merchantRaw,
+          merchant: merch,
+          occurredAt: pt.occurredAt,
+          source: source,
+          rawMessageId: rawMessageId,
+        );
+      }
+    }
+    for (final pb in result.balances) {
+      final accountId = _resolveAccount(institution, pb.last4);
+      final accountRow = db.accountRowById(accountId);
+      final isCredit = (accountRow?['account_type'] as String?) == 'credit';
+      final stored =
+          storedBalanceCents(isCredit: isCredit, statedCents: pb.statedCents);
+      // as_of resolution: an exact date from the body wins; otherwise a
+      // configured closing day, applied to the right month; otherwise the
+      // message date.
+      final closeDay = accountRow?['statement_close_day'] as int?;
+      final asOf = pb.asOfIsExact
+          ? pb.asOf
+          : (closeDay != null ? resolveClosingDate(pb.asOf, closeDay) : pb.asOf);
+
+      final obsId = db.insertObservation(
+        accountId: accountId,
+        balanceCents: stored,
+        asOf: asOf,
+        asOfIsExact: pb.asOfIsExact,
+        source: source,
+      );
+      _reconcileAccount(accountId, obsId, stored, asOf);
+    }
+  }
+
+  void _matchTransfers(int txnId) {
+    final row = db.txnById(txnId);
+    if (row == null) return;
+    final txn = _viewFromRow(row);
+    if (txn.isTransfer || txn.transferGroupId != null) return;
+    final pool = [for (final r in db.transferPool(txn.occurredAt, matchWindow)) _viewFromRow(r)];
+    final match = autoMatch(txn, pool);
+    if (match != null) {
+      final group = db.createTransferGroup(1.0, true);
+      db.assignTransferGroup(txn.id, group);
+      db.assignTransferGroup(match.id, group);
+      // Both legs are internal movement, not spending: the matcher overrides
+      // whatever the category engine guessed for the debit side.
+      db.setTxnCategory(txn.id, Category.transfer.slug, CategorySource.rule.slug);
+      db.setTxnCategory(match.id, Category.transfer.slug, CategorySource.rule.slug);
+      return;
+    }
+    if (findTransferCandidates(txn, pool).length >= 2) {
+      db.insertQueue(
+        kind: 'unmatched_transfer',
+        accountId: txn.accountId,
+        summary: 'Multiple possible transfer matches to resolve',
+        payload: jsonEncode({'txn_id': txn.id}),
+      );
+    }
+  }
+
+  void _reconcileAccount(
+      int accountId, int obsId, int obsBalance, DateTime obsAsOf) {
+    final accountRow = db.accountRowById(accountId);
+    if (accountRow == null) return;
+    final floor = accountRow['alert_floor_cents'] as int;
+    final prevObs = db.latestReconciledObservation(accountId);
+    final prevBalance = prevObs == null ? 0 : prevObs['balance_cents'] as int;
+    // The first anchor establishes the true balance; the gap to the few
+    // captured transactions is uncaptured history, an opening balance rather
+    // than an anomaly, so it is booked without raising a review item.
+    final isFirstAnchor = prevObs == null;
+    final prevAsOf = prevObs == null
+        ? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true)
+        : _dt(prevObs['as_of']);
+    final window = [
+      for (final r in db.txnsBetween(accountId, prevAsOf, obsAsOf))
+        _viewFromRow(r)
+    ];
+
+    final outcome = computeReconciliation(ReconcileInput(
+      prevBalanceCents: prevBalance,
+      prevAsOf: prevAsOf,
+      observationBalanceCents: obsBalance,
+      observationAsOf: obsAsOf,
+      windowTxns: window,
+      alertFloorCents: floor,
+    ));
+
+    for (final id in outcome.confirmTxnIds) {
+      db.setTxnStatus(id, 'confirmed');
+    }
+
+    if (outcome.resolution == 'boundary_shift' &&
+        outcome.boundaryTxnId != null) {
+      db.shiftTxnOccurredAt(
+          outcome.boundaryTxnId!, obsAsOf.add(const Duration(seconds: 1)));
+    } else if (outcome.unattributedCents != 0) {
+      final key =
+          dedupeKey(accountId, outcome.unattributedCents, obsAsOf, 'unattributed');
+      if (db.txnByDedupe(accountId, key) == null) {
+        db.insertTxn(
+          accountId: accountId,
+          amountCents: outcome.unattributedCents,
+          occurredAt: obsAsOf,
+          merchant: isFirstAnchor ? 'opening balance' : 'unattributed',
+          category: 'unattributed',
+          source: 'unattributed',
+          status: 'confirmed',
+          dedupeKey: key,
+        );
+      }
+    }
+
+    if (outcome.boundaryAmbiguous) {
+      db.insertQueue(
+        kind: 'boundary_ambiguous',
+        accountId: accountId,
+        summary: 'Two boundary transactions could explain the drift',
+      );
+    }
+    if (outcome.largeUnattributed && !isFirstAnchor) {
+      db.insertQueue(
+        kind: 'unattributed',
+        accountId: accountId,
+        summary: 'Large unexplained drift booked to unattributed',
+      );
+    }
+
+    if (isFirstAnchor) db.markObservationOpening(obsId);
+    db.markObservationReconciled(obsId, outcome.driftCents);
+
+    final result = ReconcileResult(
+      accountId: accountId,
+      accountName: accountRow['display_name'] as String,
+      currency: 'USD',
+      isOpening: isFirstAnchor,
+      openingBalanceCents: prevBalance,
+      activityCents: outcome.expectedCents - prevBalance,
+      expectedCents: outcome.expectedCents,
+      observedCents: obsBalance,
+      driftCents: outcome.driftCents,
+      confirmedCount: outcome.confirmTxnIds.length,
+      unattributedCents: outcome.unattributedCents,
+      needsReview: outcome.largeUnattributed && !isFirstAnchor,
+      windowStart: prevAsOf,
+      windowEnd: obsAsOf,
+      driftBaseline: db.recentDrift(accountId).reversed.toList(),
+    );
+    if (result.changedSomething) _reconcileBuffer.add(result);
+  }
+
+  // ── Mapping ─────────────────────────────────────────────────────
+  Account _accountFromRow(Row r, DateTime now) {
+    final id = r['id'] as int;
+    final expectedAnchor = r['expected_anchor_days'] as int?;
+    final lastObs = db.latestObservation(id);
+    final lastObsAt = lastObs == null ? null : _dt(lastObs['as_of']);
+    return Account(
+      id: id,
+      slug: r['slug'] as String,
+      displayName: r['display_name'] as String,
+      institution: r['institution'] as String,
+      accountType: AccountType.fromSlug(r['account_type'] as String?),
+      currency: 'USD',
+      currentBalanceCents: _currentBalance(id, lastObs),
+      feedHealth: _feedHealth(expectedAnchor, lastObsAt, db.lastTxnAt(id), now),
+      isActive: (r['is_active'] as int) == 1,
+      last4: r['last4'] as String?,
+      expectedAnchorDays: expectedAnchor,
+      lastConfirmedAt: db.lastReconciledAt(id),
+      lastObservationAt: lastObsAt,
+    );
+  }
+
+  int _currentBalance(int accountId, Row? lastObs) {
+    if (lastObs != null) {
+      final base = lastObs['balance_cents'] as int;
+      return base + db.sumAmounts(accountId, after: _dt(lastObs['as_of']));
+    }
+    return db.sumAmounts(accountId);
+  }
+
+  FeedHealth _feedHealth(
+      int? expectedAnchor, DateTime? lastObsAt, DateTime? lastTxnAt, DateTime now) {
+    // A null anchor means the account has no balance feed at all (Amex, until
+    // its balance preference is enabled). It renders as having no anchor rather
+    // than as overdue, even when transactions are arriving.
+    if (expectedAnchor == null) return FeedHealth.unconfigured;
+    if (lastObsAt != null) {
+      final days = now.difference(lastObsAt).inDays;
+      if (days <= expectedAnchor) return FeedHealth.live;
+      if (days <= 2 * expectedAnchor) return FeedHealth.stale;
+      return FeedHealth.silent;
+    }
+    // Anchor expected but none yet. If transactions are arriving, the feed is
+    // active but unreconciled (stale); otherwise nothing is configured.
+    if (lastTxnAt != null) return FeedHealth.stale;
+    return FeedHealth.unconfigured;
+  }
+
+  LedgerTransaction _txnFromRow(Row r) {
+    return LedgerTransaction(
+      id: r['id'] as int,
+      accountId: r['account_id'] as int,
+      amountCents: r['amount_cents'] as int,
+      currency: 'USD',
+      occurredAt: _dt(r['occurred_at']),
+      source: TxnSource.fromSlug(r['source'] as String?),
+      status: TxnStatus.fromSlug(r['status'] as String?),
+      isTransfer: (r['is_transfer'] as int) == 1,
+      postedAt: _dtn(r['posted_at']),
+      observedAt: _dtn(r['observed_at']),
+      merchantRaw: r['merchant_raw'] as String?,
+      merchant: r['merchant'] as String?,
+      category: r['category'] as String?,
+      categorySource: CategorySource.fromSlug(r['category_source'] as String?),
+      detail: r['detail'] as String?,
+      transferGroupId: r['transfer_group_id'] as int?,
+      notes: r['notes'] as String?,
+    );
+  }
+
+  TxnView _viewFromRow(Row r) {
+    return TxnView(
+      id: r['id'] as int,
+      accountId: r['account_id'] as int,
+      amountCents: r['amount_cents'] as int,
+      occurredAt: _dt(r['occurred_at']),
+      merchant: r['merchant'] as String?,
+      source: r['source'] as String,
+      status: r['status'] as String,
+      isTransfer: (r['is_transfer'] as int) == 1,
+      transferGroupId: r['transfer_group_id'] as int?,
+      postedAt: _dtn(r['posted_at']),
+    );
+  }
+
+  Map<String, dynamic>? _decodePayload(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static DateTime _dt(Object? v) =>
+      DateTime.fromMillisecondsSinceEpoch(v as int, isUtc: true);
+  static DateTime? _dtn(Object? v) =>
+      v == null ? null : DateTime.fromMillisecondsSinceEpoch(v as int, isUtc: true);
+}

@@ -1,0 +1,6 @@
+# Normalize line endings to LF in the repo. Keeps a cross-platform project
+# consistent between Windows development and Linux deployment. Windows batch
+# scripts stay CRLF so they run correctly.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
