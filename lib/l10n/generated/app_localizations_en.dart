@@ -686,6 +686,19 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsReparseArchive => 'Re-parse archive';
 
   @override
+  String get settingsDataSection => 'data';
+
+  @override
+  String get settingsExport => 'Export ledger';
+
+  @override
+  String get settingsExportNote =>
+      'Save a copy of your ledger as a backup. It holds your financial data, so keep it private.';
+
+  @override
+  String get settingsExportFailed => 'Could not export';
+
+  @override
   String get settingsSenderNothingYet => 'nothing received yet';
 
   @override

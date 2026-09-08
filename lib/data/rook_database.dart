@@ -12,9 +12,16 @@ import 'package:sqlite3_flutter_libs/sqlite3_flutter_libs.dart';
 /// milliseconds and booleans as 0/1. Access is synchronous, which is fine for a
 /// personal-scale ledger.
 class RookDatabase {
-  RookDatabase._(this._db);
+  RookDatabase._(this._db, this.path);
 
   final Database _db;
+
+  /// The on-disk path of the SQLite file, so it can be exported as a backup.
+  final String path;
+
+  /// Flushes the write-ahead log into the main database file, so a copy of that
+  /// single file is a complete, consistent backup.
+  void checkpoint() => _db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
 
   static Future<RookDatabase> open({String? overridePath}) async {
     await applyWorkaroundToOpenSqlite3OnOldAndroidVersions();
@@ -28,7 +35,7 @@ class RookDatabase {
     final db = sqlite3.open(path);
     db.execute('PRAGMA foreign_keys = ON');
     db.execute('PRAGMA journal_mode = WAL');
-    final store = RookDatabase._(db);
+    final store = RookDatabase._(db, path);
     store._migrate();
     store._applyMigrations();
     return store;

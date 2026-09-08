@@ -119,6 +119,13 @@ class LedgerRepository {
   /// changed to whatever the user calls it.
   void renameAccount(int id, String name) => db.setAccountName(id, name);
 
+  /// Checkpoints the write-ahead log and returns the ledger file path, ready to
+  /// be shared out as a backup.
+  String prepareExport() {
+    db.checkpoint();
+    return db.path;
+  }
+
   /// Resolves stale parse-failure queue items whose message has since parsed
   /// (after a parser fix or a newly added sender), including legacy items that
   /// predate reference tracking by reading the raw message id from the payload.

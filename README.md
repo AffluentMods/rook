@@ -66,6 +66,31 @@ flutter build apk --release
 flutter install
 ```
 
+### Release signing
+
+Release builds are signed from `android/key.properties` (gitignored). Without
+it, they fall back to the debug key, which is fine for local use but means a
+reinstall can wipe app data (a different signature is treated as a different
+app). To sign with your own key, create a keystore and point `key.properties` at
+it:
+
+```bash
+keytool -genkeypair -v -keystore android/rook-release.jks \
+  -keyalg RSA -keysize 2048 -validity 10000 -alias rook
+```
+
+```properties
+# android/key.properties
+storePassword=<your store password>
+keyPassword=<your key password>
+keyAlias=rook
+storeFile=rook-release.jks
+```
+
+Back up the keystore and `key.properties` safely and never commit them. Losing
+the keystore means you can no longer update an installed build under the same
+signature.
+
 ## First time setup on the phone
 
 1. **Mailbox** (Settings tab):

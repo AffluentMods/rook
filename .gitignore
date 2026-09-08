@@ -1,3 +1,9 @@
+# Release signing: never commit these, and back them up safely. Losing the
+# keystore means you can never update the app under the same signature.
+/android/key.properties
+/android/*.jks
+/android/*.keystore
+
 # Miscellaneous
 *.class
 *.log

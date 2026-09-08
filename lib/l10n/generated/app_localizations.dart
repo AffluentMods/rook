@@ -1180,6 +1180,30 @@ abstract class AppLocalizations {
   /// **'Re-parse archive'**
   String get settingsReparseArchive;
 
+  /// Section label for data backup and maintenance actions.
+  ///
+  /// In en, this message translates to:
+  /// **'data'**
+  String get settingsDataSection;
+
+  /// Action that shares out a backup copy of the ledger database.
+  ///
+  /// In en, this message translates to:
+  /// **'Export ledger'**
+  String get settingsExport;
+
+  /// Explains the export action and its sensitivity.
+  ///
+  /// In en, this message translates to:
+  /// **'Save a copy of your ledger as a backup. It holds your financial data, so keep it private.'**
+  String get settingsExportNote;
+
+  /// Shown when exporting the ledger fails.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not export'**
+  String get settingsExportFailed;
+
   /// Secondary line for a configured sender that has received nothing.
   ///
   /// In en, this message translates to:

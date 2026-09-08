@@ -1,5 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../app_info.dart';
 import '../l10n/app_localizations.dart';
@@ -145,6 +151,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     _bump();
   }
 
+  Future<void> _exportLedger() async {
+    final l10n = AppLocalizations.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final repo = await ref.read(repositoryProvider.future);
+      final source = repo.prepareExport();
+      final stamp = DateFormat('yyyyMMdd').format(DateTime.now());
+      final dir = await getTemporaryDirectory();
+      final dest = p.join(dir.path, 'rook-backup-$stamp.sqlite');
+      await File(source).copy(dest);
+      await Share.shareXFiles([XFile(dest)], subject: 'Rook ledger backup');
+    } catch (_) {
+      messenger.showSnackBar(SnackBar(content: Text(l10n.settingsExportFailed)));
+    }
+  }
+
   Future<void> _addSender() async {
     final repo = await ref.read(repositoryProvider.future);
     if (!mounted) return;
@@ -263,6 +285,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                     : relativeTime(l10n, health.lastGapStart!),
                 mono: false),
           ],
+          const SizedBox(height: 24),
+          SectionLabel(l10n.settingsDataSection),
+          const SizedBox(height: 6),
+          InkWell(
+            onTap: _exportLedger,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 48),
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(l10n.settingsExport,
+                            style: const TextStyle(fontSize: 14)),
+                        const SizedBox(height: 2),
+                        Text(l10n.settingsExportNote,
+                            style: TextStyle(fontSize: 11, color: c.text3)),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.ios_share, size: 18, color: c.text3),
+                ],
+              ),
+            ),
+          ),
           const SizedBox(height: 24),
           SectionLabel(l10n.settingsCaptureSection),
           const SizedBox(height: 6),

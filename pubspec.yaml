@@ -44,6 +44,10 @@ dependencies:
   # from the network.
   home_widget: ^0.7.0
 
+  # Sharing the ledger database out as a backup file (the OS share sheet; the
+  # user chooses where it goes).
+  share_plus: ^10.1.4
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
