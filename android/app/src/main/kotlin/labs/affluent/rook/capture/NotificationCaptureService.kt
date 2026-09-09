@@ -15,10 +15,12 @@ import java.util.UUID
  * Captures issuer notifications independently of the Flutter engine.
  *
  * This service does the one thing it must: durable capture. It filters by
- * package, extracts the raw notification text, writes it to the local Room
- * queue, and enqueues the upload worker. It never parses, and it never routes
- * captures through Dart, because that would lose every notification that
- * arrives while the app is not running, which is nearly all of them.
+ * package, extracts the raw notification text, and writes it to the local Room
+ * queue. Nothing is ever uploaded or sent off the device; the Flutter app
+ * drains the queue into the on-device store on its next run. It never parses,
+ * and it never routes captures through Dart, because that would lose every
+ * notification that arrives while the app is not running, which is nearly all
+ * of them.
  */
 class NotificationCaptureService : NotificationListenerService() {
 
