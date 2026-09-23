@@ -42,7 +42,7 @@ void main() {
       expect(match, isNotNull,
           reason: 'no route for subject "$subject" from $from');
 
-      final result = match!.parser.parse(emailViewOf(message, from), match.kind);
+      final result = match!.parse(emailViewOf(message, from));
       expect(result.isEmpty, isFalse,
           reason: '$name routed as ${match.kind} but extracted nothing');
     });

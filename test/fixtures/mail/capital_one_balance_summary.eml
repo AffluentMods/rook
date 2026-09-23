@@ -1,0 +1,24 @@
+From: Capital One | Savor <capitalone@notification.capitalone.com>
+Subject: Your requested balance summary
+Date: Fri, 18 Sep 2026 11:00:00 -0700
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="rook-fixture"
+
+--rook-fixture
+Content-Type: text/plain; charset=utf-8
+
+Capital One
+Your balance summary is ready. Sign in to view your account.
+Savor Credit Card...1111
+
+--rook-fixture
+Content-Type: text/html; charset=utf-8
+
+<html><head><title>Capital One</title></head><body>
+<table><tr><td>Savor Credit Card...1111</td></tr></table>
+<p style="font-size:32px">Your balance is $23.45</p>
+<p>ALEX,</p>
+<p>As requested, we&rsquo;re notifying you that as of September&nbsp;18, 2026, your Savor Credit Card balance is &#36;23.45. This balance does not reflect pending transactions.</p>
+<p>BALSUM 00000 0000000 0000</p>
+</body></html>
+--rook-fixture--

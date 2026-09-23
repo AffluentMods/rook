@@ -1,3 +1,4 @@
+import 'email_view.dart';
 import 'parser.dart';
 import 'parsers/amex.dart';
 import 'parsers/capital_one.dart';
@@ -20,6 +21,24 @@ class RouteMatch {
   const RouteMatch(this.parser, this.kind);
   final MailParser parser;
   final ParseKind kind;
+
+  /// Parses [email] as this route's template. When the preferred rendering
+  /// fails and the message has another (its HTML part, where the plain part
+  /// was preferred), that one is tried too. The first failure is the one
+  /// reported.
+  ParseResult parse(EmailView email) {
+    try {
+      return parser.parse(email, kind);
+    } on ParseError catch (first) {
+      final alternate = email.alternateText;
+      if (alternate == null) rethrow;
+      try {
+        return parser.parse(email.withText(alternate), kind);
+      } on ParseError {
+        throw first;
+      }
+    }
+  }
 }
 
 class _Route {
@@ -38,7 +57,7 @@ class ParserRegistry {
   /// Bump whenever a route is added or changed. Mail archived under an older
   /// table (skipped as unrecognized, or failed) is examined again, so a new
   /// template back-fills history instead of applying only to new mail.
-  static const int routesVersion = 2;
+  static const int routesVersion = 3;
 
   /// Identifies the routing table and every parser version. When it differs
   /// from the one the archive was last examined under, skipped and failed
@@ -60,6 +79,9 @@ class ParserRegistry {
     _Route('capitalone', 'a new transaction was charged', 'capital_one',
         ParseKind.txn),
     _Route('capitalone', 'statement is ready', 'capital_one', ParseKind.balance),
+    // The weekly balance summary, one message per card.
+    _Route('capitalone', 'requested balance summary', 'capital_one',
+        ParseKind.balance),
     _Route('americanexpress', 'large purchase approved', 'amex', ParseKind.txn),
     _Route('americanexpress', RegExp(r'your \w+ \d{4} statement', caseSensitive: false),
         'amex', ParseKind.balance),

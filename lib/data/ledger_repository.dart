@@ -310,12 +310,21 @@ class LedgerRepository {
       externalId: externalId,
       bodySha256: sha256.convert(rawBytes).toString(),
       payload: rawBytes,
-      bodyText: email.text,
+      bodyText: _viewableText(email),
       receivedAt: email.date,
     );
     if (rawId == null) return false; // duplicate
     _parseEmail(rawId, email, registry);
     return true;
+  }
+
+  /// What "View email" shows for a message: the text parsers read first and,
+  /// when the message has another rendering, that one too, so a failure can be
+  /// diagnosed from either.
+  static String _viewableText(EmailView email) {
+    final alternate = email.alternateText;
+    if (alternate == null) return email.text;
+    return '${email.text}\n\n[HTML version]\n\n$alternate';
   }
 
   /// Parses archived mail again from its stored copy when the parsers or the
@@ -337,7 +346,7 @@ class LedgerRepository {
         if (view == null) continue;
         // Refresh the stored text too, so viewing a failure shows what the
         // current extraction produces.
-        db.setRawBodyText(id, view.text);
+        db.setRawBodyText(id, _viewableText(view));
         _parseEmail(id, view, registry);
       } catch (_) {}
     }
@@ -368,7 +377,7 @@ class LedgerRepository {
 
     final parser = match.parser;
     try {
-      final result = parser.parse(email, match.kind);
+      final result = match.parse(email);
       _applyParseResult(result,
           institution: parser.institution,
           source: 'email',

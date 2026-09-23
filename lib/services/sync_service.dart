@@ -210,15 +210,27 @@ class SyncService {
   }
 }
 
-/// What a parser sees of a message: sender, subject, date, and body text.
-/// Shared by fetching, re-parsing from the archive, and the fixture harness, so
-/// all three read a message identically.
-EmailView emailViewOf(MimeMessage message, String fromAddress) => EmailView(
-      fromAddress: fromAddress,
-      subject: message.decodeSubject() ?? '',
-      text: bodyTextForParsing(message),
-      date: message.decodeDate() ?? DateTime.now(),
-    );
+/// What a parser sees of a message: sender, subject, date, and body text, plus
+/// the HTML part's text when the plain part was preferred and reads
+/// differently. Shared by fetching, re-parsing from the archive, and the
+/// fixture harness, so all three read a message identically.
+EmailView emailViewOf(MimeMessage message, String fromAddress) {
+  final text = bodyTextForParsing(message);
+  final html = htmlBodyText(message);
+  return EmailView(
+    fromAddress: fromAddress,
+    subject: message.decodeSubject() ?? '',
+    text: text,
+    date: message.decodeDate() ?? DateTime.now(),
+    alternateText: html == null || html == text ? null : html,
+  );
+}
+
+/// The HTML part as parser text, or null when the message has none.
+String? htmlBodyText(MimeMessage message) {
+  final html = message.decodeTextHtmlPart();
+  return html == null ? null : normalizeBodyText(_stripHtml(html));
+}
 
 /// Plain-text body for parsing: prefers the text/plain part, falls back to the
 /// HTML part with tags stripped. Intra-line whitespace is collapsed to single

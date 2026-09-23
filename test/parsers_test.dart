@@ -136,6 +136,51 @@ void main() {
       expect(b.statedCents, 0); // zero is a valid balance
     });
 
+    test('capital one balance summary reads the dated prose', () {
+      const text = 'Savor Credit Card...1111\n'
+          'Your balance is \$23.45\n'
+          'ALEX,\n'
+          'As requested, we are notifying you that as of September 18, 2026, '
+          'your Savor Credit\nCard balance is \$23.45. This balance does not '
+          'reflect pending transactions.';
+      final b = CapitalOneParser()
+          .parse(_email(text, date: DateTime(2026, 9, 18, 11)), ParseKind.balance)
+          .balances
+          .single;
+      expect(b.last4, '1111'); // from "Card...1111", no "ending in" present
+      expect(b.statedCents, 2345);
+      expect(b.asOfIsExact, isTrue);
+      expect(b.asOf.month, 9);
+      expect(b.asOf.day, 18);
+    });
+
+    test('capital one balance summary takes an ellipsis and a zero balance', () {
+      final ellipsis = String.fromCharCode(0x2026);
+      final text = 'Quicksilver Credit Card${ellipsis}2222\n'
+          'Your balance is \$0.00\n'
+          'as of September 18, 2026, your Quicksilver Credit Card balance is '
+          '\$0.00.';
+      final b = CapitalOneParser()
+          .parse(_email(text), ParseKind.balance)
+          .balances
+          .single;
+      expect(b.last4, '2222');
+      expect(b.statedCents, 0);
+    });
+
+    test('capital one balance summary falls back to its headline', () {
+      const text = 'Savor Credit Card...1111\n'
+          'Your balance is \$23.45';
+      final sent = DateTime(2026, 9, 18, 11);
+      final b = CapitalOneParser()
+          .parse(_email(text, date: sent), ParseKind.balance)
+          .balances
+          .single;
+      expect(b.statedCents, 2345);
+      expect(b.asOf, sent); // current as of the message, not a closing figure
+      expect(b.asOfIsExact, isTrue); // so no statement close day is applied
+    });
+
     test('capital one throws when neither balance form matches', () {
       const text = 'About your Credit Card ending in 1111\n'
           'Your statement is available online.';
@@ -213,6 +258,42 @@ void main() {
           'Your Credit Card statement is ready');
       expect(txn?.kind, ParseKind.txn);
       expect(bal?.kind, ParseKind.balance);
+    });
+
+    test('the capital one balance summary routes as a balance', () {
+      final m = registry.route('capitalone@notification.capitalone.com',
+          'Your requested balance summary');
+      expect(m?.kind, ParseKind.balance);
+    });
+
+    test('a failed plain rendering falls back to the HTML one', () {
+      final m = registry.route(
+          'alerts@info6.citi.com', 'Your weekly account balance alert')!;
+      final email = EmailView(
+        fromAddress: 'alerts@info6.citi.com',
+        subject: 'Your weekly account balance alert',
+        text: 'Card ending in 4444\nSign in to see your balance.',
+        date: DateTime(2026, 9, 5, 9),
+        alternateText: 'Card ending in 4444\n'
+            'Your account balance as of September 4, 2026 is \$62.39',
+      );
+      expect(m.parse(email).balances.single.statedCents, 6239);
+    });
+
+    test('the first failure is reported when both renderings fail', () {
+      final m = registry.route(
+          'alerts@info6.citi.com', 'Your weekly account balance alert')!;
+      final email = EmailView(
+        fromAddress: 'alerts@info6.citi.com',
+        subject: 'Your weekly account balance alert',
+        text: 'plain part',
+        date: DateTime(2026, 9, 5, 9),
+        alternateText: 'html part',
+      );
+      expect(
+          () => m.parse(email),
+          throwsA(isA<ParseError>()
+              .having((e) => e.message, 'message', 'no Citi balance')));
     });
 
     test('the amex statement subject matches across a month change', () {
