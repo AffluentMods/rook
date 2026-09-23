@@ -36,11 +36,19 @@ class LedgerRepository {
   /// never drain it.
   final List<ReconcileResult> _reconcileBuffer = [];
 
-  /// Returns and clears the buffered reconcile results.
+  /// Returns and clears the buffered reconcile results, keeping only the most
+  /// recent per account: a sync that back-fills months of balance mail would
+  /// otherwise queue a sheet for every historical week.
   List<ReconcileResult> drainReconcileResults() {
-    final out = List<ReconcileResult>.from(_reconcileBuffer);
+    final latest = <int, ReconcileResult>{};
+    for (final r in _reconcileBuffer) {
+      final prev = latest[r.accountId];
+      if (prev == null || !r.windowEnd.isBefore(prev.windowEnd)) {
+        latest[r.accountId] = r;
+      }
+    }
     _reconcileBuffer.clear();
-    return out;
+    return latest.values.toList();
   }
 
   // ── Screen-facing reads ─────────────────────────────────────────
@@ -310,10 +318,31 @@ class LedgerRepository {
     return true;
   }
 
-  /// Re-runs parsing over an already-archived email, for example after a parser
-  /// is written or its version bumped. Idempotent through the dedupe path.
-  void reapplyEmail(int rawId, EmailView email, ParserRegistry registry) =>
-      _parseEmail(rawId, email, registry);
+  /// Parses archived mail again from its stored copy when the parsers or the
+  /// routing table changed since the archive was last examined (an update that
+  /// fixed a template or added one). Skipped and failed messages get another
+  /// look without a re-download, so a fix back-fills the months of mail already
+  /// on the phone instead of applying only to what arrives after it. [decode]
+  /// turns a stored raw message back into what a parser sees.
+  void reparseArchived(
+      ParserRegistry registry, EmailView? Function(Uint8List raw) decode) {
+    final signature = registry.signature;
+    if (db.metaValue('parser_signature') == signature) return;
+    for (final id in db.reparseCandidateIds()) {
+      // One unreadable message must not wedge the pass: the signature would
+      // never be recorded and every later sync would repeat the whole pass.
+      try {
+        final payload = db.rawPayload(id);
+        final view = payload == null ? null : decode(payload);
+        if (view == null) continue;
+        // Refresh the stored text too, so viewing a failure shows what the
+        // current extraction produces.
+        db.setRawBodyText(id, view.text);
+        _parseEmail(id, view, registry);
+      } catch (_) {}
+    }
+    db.setMetaValue('parser_signature', signature);
+  }
 
   void _parseEmail(int rawId, EmailView email, ParserRegistry registry) {
     // Amazon order and shipment mail feeds enrichment, not the ledger.
@@ -571,6 +600,14 @@ class LedgerRepository {
         asOfIsExact: pb.asOfIsExact,
         source: source,
       );
+      // A balance no newer than the account's latest reconciled one is
+      // history: a statement whose closing date precedes a weekly alert already
+      // applied, or mail back-filled after a parser fix. Reconciling it against
+      // the newer anchor would book their difference as a bogus plug, and it
+      // cannot change the current balance, so it is recorded but kept out of
+      // the reconcile chain.
+      final latest = db.latestReconciledObservation(accountId);
+      if (latest != null && !asOf.isAfter(_dt(latest['as_of']))) continue;
       _reconcileAccount(accountId, obsId, stored, asOf);
     }
   }
@@ -655,14 +692,20 @@ class LedgerRepository {
       }
     }
 
-    if (outcome.boundaryAmbiguous) {
+    // Only a recent anchor is a to-do. History that arrives in bulk (the first
+    // sync after an install, or mail back-filled after a parser fix) is booked
+    // and visible in the reconcile history, but a months-old drift is not
+    // something to act on.
+    final actionable = DateTime.now().toUtc().difference(obsAsOf) <=
+        const Duration(days: 14);
+    if (outcome.boundaryAmbiguous && actionable) {
       db.insertQueue(
         kind: 'boundary_ambiguous',
         accountId: accountId,
         summary: 'Two boundary transactions could explain the drift',
       );
     }
-    if (outcome.largeUnattributed && !isFirstAnchor) {
+    if (outcome.largeUnattributed && !isFirstAnchor && actionable) {
       db.insertQueue(
         kind: 'unattributed',
         accountId: accountId,

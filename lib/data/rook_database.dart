@@ -167,7 +167,24 @@ class RookDatabase {
       )''');
     _db.execute(
         'CREATE INDEX IF NOT EXISTS ix_shipment_unmatched ON amazon_shipments(amount_cents, ordered_at) WHERE matched_txn_id IS NULL');
+    // Small key-value facts about the archive itself, such as which parser
+    // signature it was last examined under.
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )''');
   }
+
+  String? metaValue(String key) {
+    final r = _db.select('SELECT value FROM meta WHERE key = ?', [key]);
+    return r.isEmpty ? null : r.first['value'] as String;
+  }
+
+  void setMetaValue(String key, String value) => _db.execute(
+      'INSERT INTO meta (key, value) VALUES (?, ?) '
+      'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      [key, value]);
 
   /// One-time data migrations, keyed on PRAGMA user_version so they run once and
   /// do not clobber later edits.
@@ -372,27 +389,27 @@ class RookDatabase {
     );
   }
 
-  /// The id of an archived Gmail message that no parser has produced a result
-  /// on yet (parser_name IS NULL), or null. Used to re-parse a message that was
-  /// captured before its parser existed.
-  int? gmailRawIdIfUnparsed(String externalId) {
-    final r = _db.select(
-        "SELECT id FROM raw_messages WHERE source = 'gmail' "
-        "AND external_id = ? AND parser_name IS NULL LIMIT 1",
-        [externalId]);
-    return r.isEmpty ? null : r.first['id'] as int;
+  /// Archived Gmail messages worth parsing again once the parsers or routes
+  /// change: never parsed, failed, skipped as a known issuer's unrecognized
+  /// mail, or from a sender that had no parser. Oldest first, so balances and
+  /// transactions land in the order they happened.
+  List<int> reparseCandidateIds() => [
+        for (final r in _db.select(
+            "SELECT id FROM raw_messages WHERE source = 'gmail' "
+            "AND (parse_ok IS NULL OR parse_ok = 0 OR parser_name IS NULL "
+            "OR parser_name = 'no_route') "
+            'ORDER BY received_at ASC, id ASC'))
+          r['id'] as int,
+      ];
+
+  /// The stored raw message, exactly as it was fetched.
+  Uint8List? rawPayload(int id) {
+    final r = _db.select('SELECT payload FROM raw_messages WHERE id = ?', [id]);
+    return r.isEmpty ? null : r.first['payload'] as Uint8List;
   }
 
-  /// The id of an archived Gmail message that is worth parsing again: either it
-  /// was never parsed, or a previous parse failed. Lets a fixed or newly added
-  /// parser retry messages that failed the first time.
-  int? gmailRawIdIfReparsable(String externalId) {
-    final r = _db.select(
-        "SELECT id FROM raw_messages WHERE source = 'gmail' AND external_id = ? "
-        "AND (parse_ok IS NULL OR parse_ok = 0) LIMIT 1",
-        [externalId]);
-    return r.isEmpty ? null : r.first['id'] as int;
-  }
+  void setRawBodyText(int id, String text) => _db.execute(
+      'UPDATE raw_messages SET body_text = ? WHERE id = ?', [text, id]);
 
   // ── Transactions ────────────────────────────────────────────────
   Row? txnByDedupe(int accountId, String key) {
@@ -684,7 +701,7 @@ class RookDatabase {
 
   Row? latestObservation(int accountId) {
     final r = _db.select(
-        'SELECT * FROM balance_observations WHERE account_id = ? ORDER BY as_of DESC LIMIT 1',
+        'SELECT * FROM balance_observations WHERE account_id = ? ORDER BY as_of DESC, id DESC LIMIT 1',
         [accountId]);
     return r.isEmpty ? null : r.first;
   }

@@ -35,6 +35,19 @@ class _Route {
 class ParserRegistry {
   ParserRegistry();
 
+  /// Bump whenever a route is added or changed. Mail archived under an older
+  /// table (skipped as unrecognized, or failed) is examined again, so a new
+  /// template back-fills history instead of applying only to new mail.
+  static const int routesVersion = 2;
+
+  /// Identifies the routing table and every parser version. When it differs
+  /// from the one the archive was last examined under, skipped and failed
+  /// messages are parsed again from their stored copy.
+  String get signature => [
+        'routes:$routesVersion',
+        for (final e in _byInstitution.entries) '${e.key}:${e.value.version}',
+      ].join(';');
+
   static final Map<String, MailParser> _byInstitution = {
     'sound_cu': SoundCuParser(),
     'capital_one': CapitalOneParser(),

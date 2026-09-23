@@ -59,12 +59,16 @@ flutter pub get
 flutter run
 ```
 
-To build an installable APK:
+To build an installable APK and install it on a connected device:
 
 ```bash
 flutter build apk --release
-flutter install
+adb install -r build/app/outputs/flutter-apk/app-release.apk
 ```
+
+Use `adb install -r` for updates too: it replaces the app and keeps its data.
+`flutter install` uninstalls the previous version first, which erases the
+ledger and forces a full re-sync from Gmail.
 
 ### Release signing
 

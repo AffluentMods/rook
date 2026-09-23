@@ -1,0 +1,142 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
+import 'package:rook/data/ledger_repository.dart';
+import 'package:rook/data/rook_database.dart';
+import 'package:rook/ingest/email_view.dart';
+import 'package:rook/ingest/registry.dart';
+
+// Ledger behavior over a real SQLite database in a temp directory, driven
+// through the same ingest entry point sync uses. Fake card numbers and amounts.
+
+final _longDate = DateFormat('MMMM d, y', 'en_US');
+
+EmailView _citiWeekly(DateTime asOf, String amount) => EmailView(
+      fromAddress: 'alerts@info6.citi.com',
+      subject: 'Your weekly account balance alert',
+      text: 'Card ending in 4444\n'
+          'Your account balance as of ${_longDate.format(asOf)} is \$$amount',
+      date: asOf.add(const Duration(hours: 9)),
+    );
+
+EmailView _citiStatement(DateTime closing, String amount, DateTime sent) =>
+    EmailView(
+      fromAddress: 'citicards@info6.citi.com',
+      subject: 'Your statement is now available',
+      text: 'Card ending in 4444\n'
+          'Your statement ending on ${_longDate.format(closing)} is ready.\n'
+          'Statement Balance: \$$amount',
+      date: sent,
+    );
+
+void main() {
+  final registry = ParserRegistry();
+  late Directory dir;
+  late RookDatabase db;
+  late LedgerRepository repo;
+  var seq = 0;
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('rook_ledger_test');
+    db = await RookDatabase.open(overridePath: '${dir.path}/ledger.sqlite');
+    repo = LedgerRepository(db);
+  });
+
+  tearDown(() async {
+    db.dispose();
+    await dir.delete(recursive: true);
+  });
+
+  bool ingest(EmailView email) => repo.ingestEmail(
+        externalId: 'test-${seq++}',
+        rawBytes: Uint8List.fromList(utf8.encode(email.text)),
+        email: email,
+        registry: registry,
+      );
+
+  int citiAccount() => db.accountIdByInstitutionLast4('citi', '4444')!;
+
+  int openQueue(String kind) =>
+      db.openQueueRows().where((r) => r['kind'] == kind).length;
+
+  test('a balance older than the latest reconciled one books no plug', () {
+    ingest(_citiWeekly(DateTime(2026, 9, 4), '62.39'));
+    // The statement closed before the weekly alert already applied.
+    ingest(_citiStatement(
+        DateTime(2026, 8, 27), '50.00', DateTime(2026, 9, 5, 9)));
+
+    final id = citiAccount();
+    // Only the opening plug exists; reconciling the statement against the
+    // newer anchor would have booked the 12.39 difference on top of it.
+    expect(db.sumAmounts(id), -6239);
+    final account =
+        repo.accountsWithBalances().singleWhere((a) => a.id == id);
+    expect(account.currentBalanceCents, -6239);
+  });
+
+  test('archived mail is re-parsed once per parser signature', () {
+    // A known issuer's mail skipped as unrecognized, and one that failed.
+    ingest(EmailView(
+      fromAddress: 'alerts@info6.citi.com',
+      subject: 'A new look for your alerts',
+      text: 'marketing',
+      date: DateTime(2026, 8, 28, 9),
+    ));
+    ingest(EmailView(
+      fromAddress: 'alerts@info6.citi.com',
+      subject: 'Your weekly account balance alert',
+      text: 'Card ending in 4444\nbroken template',
+      date: DateTime(2026, 9, 4, 9),
+    ));
+    expect(openQueue('parse_failure'), 1);
+
+    // After an update, the archive reads as the fixed parser now sees it.
+    final fixed = {
+      'marketing': _citiWeekly(DateTime(2026, 8, 28), '40.00'),
+      'Card ending in 4444\nbroken template':
+          _citiWeekly(DateTime(2026, 9, 4), '62.39'),
+    };
+    repo.reparseArchived(registry, (raw) => fixed[utf8.decode(raw)]);
+
+    final id = citiAccount();
+    final account =
+        repo.accountsWithBalances().singleWhere((a) => a.id == id);
+    expect(account.currentBalanceCents, -6239);
+    expect(openQueue('parse_failure'), 0);
+    expect(db.metaValue('parser_signature'), registry.signature);
+
+    // Same signature: the pass does not run again.
+    var decoded = 0;
+    repo.reparseArchived(registry, (raw) {
+      decoded++;
+      return null;
+    });
+    expect(decoded, 0);
+  });
+
+  test('only the newest reconcile result per account is presented', () {
+    for (final day in [21, 28]) {
+      ingest(_citiWeekly(DateTime(2026, 8, day), '10.00'));
+    }
+    ingest(_citiWeekly(DateTime(2026, 9, 4), '12.00'));
+
+    final results = repo.drainReconcileResults();
+    expect(results, hasLength(1));
+    // Stated dates sit at noon, the same as parsed alert dates everywhere.
+    expect(results.single.windowEnd, DateTime(2026, 9, 4, 12));
+    expect(repo.drainReconcileResults(), isEmpty);
+  });
+
+  test('a months-old drift is booked without a review item', () {
+    ingest(_citiWeekly(DateTime(2026, 3, 6), '10.00'));
+    ingest(_citiWeekly(DateTime(2026, 3, 13), '30.00'));
+    expect(openQueue('unattributed'), 0);
+
+    final recent = DateTime.now().subtract(const Duration(days: 3));
+    ingest(_citiWeekly(DateTime(recent.year, recent.month, recent.day), '90.00'));
+    expect(openQueue('unattributed'), 1);
+  });
+}

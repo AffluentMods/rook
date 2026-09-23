@@ -42,6 +42,12 @@ class SyncService {
     } catch (e) {
       error = e.toString();
     }
+    // Before fetching, so back-filled history lands ahead of newly arrived mail.
+    try {
+      repo.reparseArchived(ParserRegistry(), _decodeArchived);
+    } catch (e) {
+      error = e.toString();
+    }
     try {
       emails = await _fetchEmail();
     } catch (e) {
@@ -141,10 +147,10 @@ class SyncService {
       final recent = uids.toList()..sort((a, b) => b.compareTo(a));
       final top = recent.take(_fetchCap).toList();
 
-      // A cheap header pass decides which of those need a body fetch: a
-      // message-id not yet archived (new), or one archived before any parser
-      // ran on it (needs a re-parse). Everything already parsed is skipped, so a
-      // steady-state sync does not re-download hundreds of bodies.
+      // A cheap header pass decides which of those need a body fetch: only a
+      // message-id not yet archived. Anything archived is re-parsed from its
+      // stored copy when the parsers change (LedgerRepository.reparseArchived),
+      // so a steady-state sync never re-downloads a body it already holds.
       final headers = await client.uidFetchMessages(
         MessageSequence.fromIds(top, isUid: true),
         'BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]',
@@ -154,10 +160,7 @@ class SyncService {
         final uid = m.uid;
         if (uid == null) continue;
         final mid = m.getHeaderValue('message-id') ?? 'uid:$uid';
-        if (!repo.db.rawExists('gmail', mid) ||
-            repo.db.gmailRawIdIfReparsable(mid) != null) {
-          needsBody.add(uid);
-        }
+        if (!repo.db.rawExists('gmail', mid)) needsBody.add(uid);
       }
       if (needsBody.isEmpty) return 0;
 
@@ -176,8 +179,8 @@ class SyncService {
     return archived;
   }
 
-  /// Archives one fetched message, or re-parses it if it was archived before a
-  /// parser existed. Returns true when a new message was stored.
+  /// Archives and parses one fetched message. Returns true when a new message
+  /// was stored.
   bool _archiveMessage(
       MimeMessage message, Set<String> senders, ParserRegistry registry) {
     final from = (message.from?.isNotEmpty ?? false)
@@ -188,27 +191,34 @@ class SyncService {
     final externalId = message.getHeaderValue('message-id') ??
         'uid:${message.uid ?? message.sequenceId}';
     final raw = Uint8List.fromList(utf8.encode(message.renderMessage()));
-    final view = EmailView(
-      fromAddress: from,
+    return repo.ingestEmail(
+      externalId: externalId,
+      rawBytes: raw,
+      email: emailViewOf(message, from),
+      registry: registry,
+    );
+  }
+
+  /// Turns a stored raw message back into what a parser sees, for re-parsing
+  /// the archive after the parsers change.
+  static EmailView? _decodeArchived(Uint8List raw) {
+    final message = MimeMessage.parseFromData(raw);
+    final from = (message.from?.isNotEmpty ?? false)
+        ? message.from!.first.email.toLowerCase()
+        : '';
+    return from.isEmpty ? null : emailViewOf(message, from);
+  }
+}
+
+/// What a parser sees of a message: sender, subject, date, and body text.
+/// Shared by fetching, re-parsing from the archive, and the fixture harness, so
+/// all three read a message identically.
+EmailView emailViewOf(MimeMessage message, String fromAddress) => EmailView(
+      fromAddress: fromAddress,
       subject: message.decodeSubject() ?? '',
       text: bodyTextForParsing(message),
       date: message.decodeDate() ?? DateTime.now(),
     );
-    if (repo.ingestEmail(
-      externalId: externalId,
-      rawBytes: raw,
-      email: view,
-      registry: registry,
-    )) {
-      return true;
-    }
-    // Already archived: re-parse if it was never parsed or failed before, so a
-    // fixed or newly added parser gets another shot at it.
-    final rawId = repo.db.gmailRawIdIfReparsable(externalId);
-    if (rawId != null) repo.reapplyEmail(rawId, view, registry);
-    return false;
-  }
-}
 
 /// Plain-text body for parsing: prefers the text/plain part, falls back to the
 /// HTML part with tags stripped. Intra-line whitespace is collapsed to single
@@ -230,9 +240,16 @@ String bodyTextForParsing(MimeMessage message) {
 }
 
 /// Collapses spaces and tabs within a line while keeping newlines, so a parser
-/// can still read line and row structure. Shared with the ingest re-parse path.
+/// can still read line and row structure.
 String normalizeBodyText(String s) {
   var t = s.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  // Marketing templates pad text with invisible characters (zero-width spaces
+  // and joiners, soft hyphens, the grapheme joiner, byte-order marks) that
+  // split words a parser expects whole, and with non-breaking and typographic
+  // spaces that a literal space in a pattern does not match. Drop the first,
+  // flatten the second.
+  t = t.replaceAll(RegExp('[\u200B-\u200D\u2060\uFEFF\u00AD\u034F]'), '');
+  t = t.replaceAll(RegExp('[\u00A0\u2000-\u200A\u202F\u205F\u3000]'), ' ');
   t = t.replaceAll(RegExp(r'[ \t\x0B\f]+'), ' ');
   t = t.replaceAll(RegExp(r' *\n *'), '\n');
   t = t.replaceAll(RegExp(r'\n{3,}'), '\n\n');
@@ -241,7 +258,7 @@ String normalizeBodyText(String s) {
 
 String _stripHtml(String html) {
   var s = html.replaceAll(
-      RegExp(r'<(script|style)[^>]*>.*?</\1>',
+      RegExp(r'<!--.*?-->|<(script|style|head)\b[^>]*>.*?</\1>',
           caseSensitive: false, dotAll: true),
       ' ');
   // Turn block and row boundaries into newlines, and cell boundaries into a
@@ -254,12 +271,57 @@ String _stripHtml(String html) {
       '\n');
   s = s.replaceAll(RegExp(r'</t[dh]>', caseSensitive: false), ' ');
   s = s.replaceAll(RegExp(r'<[^>]+>'), ' ');
-  s = s
-      .replaceAll('&nbsp;', ' ')
-      .replaceAll('&amp;', '&')
-      .replaceAll('&lt;', '<')
-      .replaceAll('&gt;', '>')
-      .replaceAll('&#39;', "'")
-      .replaceAll('&quot;', '"');
-  return s;
+  return _decodeEntities(s);
 }
+
+/// Named character references seen in issuer templates. Numeric references
+/// are decoded generically.
+const Map<String, String> _namedEntities = {
+  'nbsp': '\u00A0',
+  'amp': '&',
+  'lt': '<',
+  'gt': '>',
+  'quot': '"',
+  'apos': "'",
+  'dollar': r'$',
+  'lsquo': '\u2018',
+  'rsquo': '\u2019',
+  'ldquo': '\u201C',
+  'rdquo': '\u201D',
+  'ndash': '\u2013',
+  'mdash': '\u2014',
+  'hellip': '\u2026',
+  'bull': '\u2022',
+  'middot': '\u00B7',
+  'reg': '\u00AE',
+  'copy': '\u00A9',
+  'trade': '\u2122',
+  'zwnj': '\u200C',
+  'zwj': '\u200D',
+  'shy': '\u00AD',
+  'ensp': '\u2002',
+  'emsp': '\u2003',
+  'thinsp': '\u2009',
+};
+
+/// Decodes character references in a single pass, so an escaped reference
+/// ("&amp;#36;") stays literal. Marketing platforms encode currency signs,
+/// apostrophes, and spaces this way, and a parser matching a literal "$" never
+/// sees "&#36;".
+String _decodeEntities(String s) => s.replaceAllMapped(
+      RegExp(r'&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z]+);'),
+      (m) {
+        final ref = m.group(1)!;
+        if (ref.startsWith('#')) {
+          final hex = ref[1] == 'x' || ref[1] == 'X';
+          final code =
+              int.tryParse(ref.substring(hex ? 2 : 1), radix: hex ? 16 : 10);
+          final valid = code != null &&
+              code > 0 &&
+              code <= 0x10FFFF &&
+              (code < 0xD800 || code > 0xDFFF);
+          return valid ? String.fromCharCode(code) : m[0]!;
+        }
+        return _namedEntities[ref.toLowerCase()] ?? m[0]!;
+      },
+    );
