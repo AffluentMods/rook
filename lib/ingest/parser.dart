@@ -191,6 +191,27 @@ DateTime parseAlertDate(String raw) {
   throw ParseError('unrecognized date: $raw');
 }
 
+/// Parses a date an issuer states without a year ("Thu, Nov 14"), placing it
+/// in the year that puts it at or before [messageDate]: a snapshot sent on
+/// January 2 for December 29 belongs to the previous year. A stated year wins.
+/// Returns local noon, like [parseAlertDate].
+DateTime parseYearlessDate(String raw, DateTime messageDate) {
+  final s = raw.trim().replaceFirst(RegExp(r'^[A-Za-z]{3,9},\s*'), '');
+  final m = RegExp(r'^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:,\s+(\d{4}))?')
+      .firstMatch(s);
+  final month =
+      m == null ? null : _months[m.group(1)!.substring(0, 3).toLowerCase()];
+  if (m == null || month == null) throw ParseError('unrecognized date: $raw');
+  final day = int.parse(m.group(2)!);
+  final year = m.group(3);
+  if (year != null) return DateTime(int.parse(year), month, day, 12);
+  final sameYear = DateTime(messageDate.year, month, day, 12);
+  // A couple of days of slack for time zones and delayed sends.
+  return sameYear.isAfter(messageDate.add(const Duration(days: 2)))
+      ? DateTime(messageDate.year - 1, month, day, 12)
+      : sameYear;
+}
+
 /// Converts a currency amount string like "1,234.56" to integer cents with no
 /// floating point anywhere in the path. Splits on the decimal point and parses
 /// the dollar and cent parts as integers, so rounding can never bite.

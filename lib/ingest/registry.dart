@@ -57,7 +57,7 @@ class ParserRegistry {
   /// Bump whenever a route is added or changed. Mail archived under an older
   /// table (skipped as unrecognized, or failed) is examined again, so a new
   /// template back-fills history instead of applying only to new mail.
-  static const int routesVersion = 3;
+  static const int routesVersion = 4;
 
   /// Identifies the routing table and every parser version. When it differs
   /// from the one the archive was last examined under, skipped and failed
@@ -83,6 +83,9 @@ class ParserRegistry {
     _Route('capitalone', 'requested balance summary', 'capital_one',
         ParseKind.balance),
     _Route('americanexpress', 'large purchase approved', 'amex', ParseKind.txn),
+    // "Here's your weekly account snapshot"; the apostrophe varies, so match
+    // the rest.
+    _Route('americanexpress', 'account snapshot', 'amex', ParseKind.balance),
     _Route('americanexpress', RegExp(r'your \w+ \d{4} statement', caseSensitive: false),
         'amex', ParseKind.balance),
     _Route('citi', 'your payment confirmation', 'citi', ParseKind.payment),

@@ -239,6 +239,46 @@ void main() {
           5044); // not the 100.00 threshold
     });
 
+    test('amex snapshot reads the total balance and its yearless date', () {
+      const text = 'Account ending: 55555\n'
+          'See your account at a glance\n'
+          'As of Thu, Sep 17\n'
+          'Statement balance:\n'
+          '\$120.00\n'
+          'closing date Mon, Sep 14\n'
+          'Recent payments & credits:\n'
+          '\$20.00\n'
+          'Recent charges:\n'
+          '\$45.50\n'
+          'since Tue, Sep 15\n'
+          'Total balance:\n'
+          '\$145.50\n'
+          'Payment due:\n'
+          '\$0.00';
+      final b = AmexParser()
+          .parse(_email(text, date: DateTime(2026, 9, 18, 7)), ParseKind.balance)
+          .balances
+          .single;
+      expect(b.last4, '55555');
+      expect(b.statedCents, 14550); // the total, not the statement balance
+      expect(b.asOf, DateTime(2026, 9, 17, 12));
+      expect(b.asOfIsExact, isTrue);
+    });
+
+    test('amex snapshot without balances is a quiet no-op', () {
+      const text = 'Account ending: 55555\n'
+          'See your account at a glance\n'
+          'Want to see your balance here? Update your alert preferences.';
+      expect(
+          AmexParser().parse(_email(text), ParseKind.balance).isEmpty, isTrue);
+    });
+
+    test('amex snapshot with a total label but no amount fails', () {
+      const text = 'Account ending: 55555\nTotal balance:\nsee online';
+      expect(() => AmexParser().parse(_email(text), ParseKind.balance),
+          throwsA(isA<ParseError>()));
+    });
+
     test('amex statement is a no-op until a balance is present', () {
       const text = 'Account Ending: 55555\n'
           'Payment due date:\n'
@@ -296,6 +336,18 @@ void main() {
               .having((e) => e.message, 'message', 'no Citi balance')));
     });
 
+    test('the amex snapshot routes as a balance, whatever the apostrophe', () {
+      final curly = String.fromCharCode(0x2019);
+      for (final subject in [
+        "Here's your weekly account snapshot",
+        'Here${curly}s your weekly account snapshot',
+      ]) {
+        final m = registry.route(
+            'AmericanExpress@welcome.americanexpress.com', subject);
+        expect(m?.kind, ParseKind.balance, reason: subject);
+      }
+    });
+
     test('the amex statement subject matches across a month change', () {
       for (final subject in [
         'Important Notice: Your October 2026 Statement',
@@ -341,6 +393,20 @@ void main() {
       final same = resolveClosingDate(DateTime(2026, 9, 25, 9), 24);
       expect(same.month, 9);
       expect(same.day, 24);
+    });
+
+    test('a yearless date lands at or before the message', () {
+      expect(parseYearlessDate('Thu, Sep 17', DateTime(2026, 9, 18, 7)),
+          DateTime(2026, 9, 17, 12));
+      // A January snapshot for late December belongs to the previous year.
+      expect(parseYearlessDate('Tue, Dec 29', DateTime(2027, 1, 2, 7)),
+          DateTime(2026, 12, 29, 12));
+      // Sent the same morning: noon that day, not a year back.
+      expect(parseYearlessDate('Nov 14', DateTime(2026, 11, 14, 6)),
+          DateTime(2026, 11, 14, 12));
+      // A stated year wins.
+      expect(parseYearlessDate('Nov 14, 2025', DateTime(2026, 11, 14, 6)),
+          DateTime(2025, 11, 14, 12));
     });
 
     test('cents parse without floating point error', () {
