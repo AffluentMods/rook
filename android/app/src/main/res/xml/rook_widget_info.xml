@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Glance provider. Sizes span 4x1 through 5x2; updatePeriodMillis is 0
-     because the app pushes updates on ingest and via WorkManager. -->
+<!-- Glance provider. The widget adds a section each time it grows tall
+     enough for one (see RookGlanceWidget), and maxResizeHeight leaves room for
+     all of them. updatePeriodMillis is 0 because the app pushes updates on
+     ingest and via WorkManager. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="250dp"
     android:minHeight="40dp"
     android:minResizeWidth="250dp"
     android:minResizeHeight="40dp"
     android:maxResizeWidth="400dp"
-    android:maxResizeHeight="200dp"
+    android:maxResizeHeight="300dp"
     android:targetCellWidth="4"
     android:targetCellHeight="1"
     android:resizeMode="horizontal|vertical"

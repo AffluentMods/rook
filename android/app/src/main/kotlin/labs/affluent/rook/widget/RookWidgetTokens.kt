@@ -6,7 +6,8 @@ import androidx.compose.ui.graphics.Color
  * The Rook palette, duplicated in Kotlin because a Glance widget cannot read the
  * Flutter theme. These must stay in step with RookColors in
  * lib/theme/app_theme.dart. Category colors are not here: the app sends each
- * category's color with the snapshot, from lib/util/category_colors.dart.
+ * category's color with the snapshot, from lib/util/category_colors.dart. The
+ * one exception is [otherCategory].
  */
 object RookWidgetTokens {
     val bone = Color(0xFFE9E7E2)
@@ -18,6 +19,9 @@ object RookWidgetTokens {
     val broken = Color(0xFFC4534E)
     val inflow = Color(0xFF4FA88B)
     val line = Color(0x1FFFFFFF) // divider over a translucent ground
+    // The categories a narrow legend cannot name share one segment of the bar,
+    // in the color of "Other": otherCategoryColor in category_colors.dart.
+    val otherCategory = Color(0xFF6B7280)
 
     /** Background at 55% alpha over the wallpaper, matching the mockups. */
     fun background(alpha: Int = 140): Color =

@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Uploading captures to the Rook server over the private network. -->
+    <!-- Network access is for reading issuer alert mail from Gmail over IMAP. -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 
@@ -22,6 +22,14 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- Rook has no deep links. Left on, Flutter opens any URI on the
+                 launch intent as a page, and the widget's tap intent carries
+                 one (Glance tags each click with a unique URI), so tapping the
+                 widget landed on "Page Not Found". -->
+            <meta-data
+              android:name="flutter_deeplinking_enabled"
+              android:value="false"
+              />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -29,8 +37,8 @@
         </activity>
 
         <!-- Notification capture. This service runs independently of the
-             Flutter engine: it writes captures to a local Room queue and the
-             upload worker ships them, so capture keeps working while the app
+             Flutter engine: it writes captures to a local Room queue that the
+             app drains on its next run, so capture keeps working while the app
              is closed. The BIND permission means only the system can bind it. -->
         <service
             android:name=".capture.NotificationCaptureService"

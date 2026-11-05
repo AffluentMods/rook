@@ -117,11 +117,11 @@ still holds.
 
 ## Home screen widget
 
-A translucent Glance widget shows net worth, this month's spending, and how many
-balances are confirmed (by the same certainty rule as the app). As it grows it
-adds spending by category, in the app's category colors, and recent
-transactions. It renders from a local snapshot, so it works with the app closed
-and no network.
+A translucent Glance widget shows net worth and this month's spending. As it
+grows taller it adds spending by category (in the app's category colors), how
+many balances are confirmed (by the same certainty rule as the app), and recent
+transactions. Tapping it opens the app. It renders from a local snapshot, so it
+works with the app closed and no network.
 
 ## Adding an issuer
 
