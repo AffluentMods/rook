@@ -263,6 +263,10 @@ class RookDatabase {
     return r.isEmpty ? null : r.first['id'] as int;
   }
 
+  int accountCountForInstitution(String institution) => _db.select(
+      'SELECT COUNT(*) AS c FROM accounts WHERE institution = ?',
+      [institution]).first['c'] as int;
+
   /// Creates an account discovered from an email. Defaults to a weekly anchor,
   /// which the account detail screen can change.
   int createAccount({

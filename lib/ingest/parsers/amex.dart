@@ -18,7 +18,7 @@ class AmexParser implements MailParser {
   @override
   String get institution => 'amex';
   @override
-  int get version => 3;
+  int get version => 4;
 
   static final RegExp _acct =
       RegExp(r'Account Ending:\s*(\d+)', caseSensitive: false);
@@ -53,7 +53,7 @@ class AmexParser implements MailParser {
     final dateMatch = _date.firstMatch(email.text);
     return ParseResult(transactions: [
       ParsedTransaction(
-        last4: _acct.firstMatch(email.text)?.group(1),
+        last4: _account(email),
         amountCents: -centsFromString(amount.group(1)!),
         occurredAt:
             dateMatch != null ? parseAlertDate(dateMatch.group(1)!) : email.date,
@@ -61,6 +61,15 @@ class AmexParser implements MailParser {
         isPending: true, // the asterisk footnote states the figure may not be final
       ),
     ]);
+  }
+
+  /// The card's account number, which every Amex alert prints. Required: one
+  /// Amex login can hold several cards, and a message without it cannot be
+  /// placed on any one of them.
+  String _account(EmailView email) {
+    final acct = _acct.firstMatch(email.text)?.group(1);
+    if (acct == null) throw ParseError('no Amex account number');
+    return acct;
   }
 
   /// The snapshot's total balance. Amex leaves balances out of its emails
@@ -79,7 +88,7 @@ class AmexParser implements MailParser {
     final asOf = _asOf.firstMatch(email.text);
     return ParseResult(balances: [
       ParsedBalance(
-        last4: _acct.firstMatch(email.text)?.group(1),
+        last4: _account(email),
         statedCents: statedCentsFromMatch(total),
         // Without a stated date the figure is current as of the message, not a
         // statement's closing figure, so it is exact either way.

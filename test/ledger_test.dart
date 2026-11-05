@@ -22,6 +22,20 @@ EmailView _citiWeekly(DateTime asOf, String amount) => EmailView(
       date: asOf.add(const Duration(hours: 9)),
     );
 
+final _alertDate = DateFormat('EEE, MMM d, y', 'en_US');
+
+EmailView _amexPurchase(String account, String amount, DateTime when) =>
+    EmailView(
+      fromAddress: 'AmericanExpress@welcome.americanexpress.com',
+      subject: 'Large Purchase Approved',
+      text: 'Account Ending: $account\n'
+          'this purchase was more than \$2.00.\n'
+          'TEST STORE\n'
+          '\$$amount*\n'
+          '${_alertDate.format(when)}',
+      date: when,
+    );
+
 EmailView _citiStatement(DateTime closing, String amount, DateTime sent) =>
     EmailView(
       fromAddress: 'citicards@info6.citi.com',
@@ -61,6 +75,44 @@ void main() {
 
   int openQueue(String kind) =>
       db.openQueueRows().where((r) => r['kind'] == kind).length;
+
+  test('each card number gets its own account', () {
+    ingest(_amexPurchase('55555', '12.00', DateTime(2026, 9, 14, 10)));
+    ingest(_amexPurchase('66666', '30.00', DateTime(2026, 9, 14, 11)));
+
+    final first = db.accountIdByInstitutionLast4('amex', '55555');
+    final second = db.accountIdByInstitutionLast4('amex', '66666');
+    expect(first, isNotNull);
+    expect(second, isNotNull);
+    expect(first, isNot(second));
+    expect(db.sumAmounts(first!), -1200);
+    expect(db.sumAmounts(second!), -3000);
+  });
+
+  test('a message naming no card is not guessed onto one of two', () {
+    ingest(_citiWeekly(DateTime(2026, 9, 4), '10.00')); // card 4444
+    ingest(EmailView(
+      fromAddress: 'alerts@info6.citi.com',
+      subject: 'Your weekly account balance alert',
+      text: 'Card ending in 5555\n'
+          'Your account balance as of September 4, 2026 is \$20.00',
+      date: DateTime(2026, 9, 4, 9),
+    ));
+    // A payment confirmation that prints no card number.
+    ingest(EmailView(
+      fromAddress: 'citicards@info6.citi.com',
+      subject: 'Your payment confirmation',
+      text: 'We received the \$45.67 payment and credited the account.',
+      date: DateTime(2026, 9, 8, 9),
+    ));
+
+    expect(openQueue('parse_failure'), 1);
+    for (final last4 in ['4444', '5555']) {
+      final id = db.accountIdByInstitutionLast4('citi', last4)!;
+      // Nothing booked after the opening anchors on either card.
+      expect(db.sumAmounts(id, after: DateTime(2026, 9, 5)), 0);
+    }
+  });
 
   test('a balance older than the latest reconciled one books no plug', () {
     ingest(_citiWeekly(DateTime(2026, 9, 4), '62.39'));

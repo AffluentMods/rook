@@ -507,6 +507,12 @@ class LedgerRepository {
   /// not yet known. This is what keeps account identity (last4s, names) out of
   /// the source: accounts are discovered from the user's own mail at runtime.
   int _resolveAccount(String institution, String? last4) {
+    // With more than one card at an issuer, a message that names none cannot be
+    // placed: guessing would book one card's activity on the other. It fails
+    // instead, and the message waits in the queue.
+    if (last4 == null && db.accountCountForInstitution(institution) > 1) {
+      throw ParseError('no card number to tell $institution accounts apart');
+    }
     final existing = last4 != null
         ? db.accountIdByInstitutionLast4(institution, last4)
         : db.accountIdByInstitution(institution);

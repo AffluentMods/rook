@@ -35,6 +35,15 @@ void main() {
       expect(t.isPending, isTrue);
     });
 
+    test('amex throws when no account number is present', () {
+      const text = 'this purchase was more than \$2.00.\n'
+          'FAKE MART\n'
+          '\$12.34*\n'
+          'Mon, Jan 5, 2026';
+      expect(() => AmexParser().parse(_email(text), ParseKind.txn),
+          throwsA(isA<ParseError>()));
+    });
+
     test('capital one emits each card by its last4', () {
       const cardA = 'About your Credit Card ending in 1111\n'
           'on Jan. 6, 2026, at Test Merchant, a pending authorization or '
