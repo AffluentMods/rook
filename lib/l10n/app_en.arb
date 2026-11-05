@@ -472,5 +472,22 @@
   "@settingsEditField": {
     "description": "Title of the dialog for editing a settings field.",
     "placeholders": { "field": { "type": "String" } }
+  },
+  "widgetNetWorth": "Net worth",
+  "@widgetNetWorth": { "description": "Home-screen widget: label above the net worth figure." },
+  "widgetSpentIn": "Spent in {month}",
+  "@widgetSpentIn": {
+    "description": "Home-screen widget: label above this month's spending; month is the month's name.",
+    "placeholders": { "month": { "type": "String" } }
+  },
+  "widgetBalancesAllConfirmed": "{total, plural, =1{Balance confirmed} other{All {total} balances confirmed}}",
+  "@widgetBalancesAllConfirmed": {
+    "description": "Home-screen widget status line when a recent balance email has confirmed every account.",
+    "placeholders": { "total": { "type": "int" } }
+  },
+  "widgetBalancesSomeConfirmed": "{confirmed} of {total} balances confirmed",
+  "@widgetBalancesSomeConfirmed": {
+    "description": "Home-screen widget status line when some accounts have no recently confirmed balance.",
+    "placeholders": { "confirmed": { "type": "int" }, "total": { "type": "int" } }
   }
 }

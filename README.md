@@ -117,10 +117,11 @@ still holds.
 
 ## Home screen widget
 
-A translucent Glance widget shows net worth and one status mark per account
-(colored by the same certainty rule as the app), with recent transactions and a
-category ramp at larger sizes. It renders from a local snapshot, so it works with
-the app closed and no network.
+A translucent Glance widget shows net worth, this month's spending, and how many
+balances are confirmed (by the same certainty rule as the app). As it grows it
+adds spending by category, in the app's category colors, and recent
+transactions. It renders from a local snapshot, so it works with the app closed
+and no network.
 
 ## Adding an issuer
 

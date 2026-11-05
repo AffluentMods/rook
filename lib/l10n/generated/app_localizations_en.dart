@@ -732,4 +732,28 @@ class AppLocalizationsEn extends AppLocalizations {
   String settingsEditField(String field) {
     return 'Edit $field';
   }
+
+  @override
+  String get widgetNetWorth => 'Net worth';
+
+  @override
+  String widgetSpentIn(String month) {
+    return 'Spent in $month';
+  }
+
+  @override
+  String widgetBalancesAllConfirmed(int total) {
+    String _temp0 = intl.Intl.pluralLogic(
+      total,
+      locale: localeName,
+      other: 'All $total balances confirmed',
+      one: 'Balance confirmed',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String widgetBalancesSomeConfirmed(int confirmed, int total) {
+    return '$confirmed of $total balances confirmed';
+  }
 }

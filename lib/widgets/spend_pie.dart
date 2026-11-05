@@ -4,36 +4,15 @@ import 'package:flutter/material.dart';
 
 import '../models/spend_summary.dart';
 import '../theme/app_theme.dart';
+import '../util/category_colors.dart';
 import '../util/category_labels.dart';
 import '../l10n/app_localizations.dart';
 import '../util/money.dart';
 
-/// A donut of spending by category. Each category has its own muted hue so the
-/// slices are told apart at a glance; the tail beyond [maxSlices] is grouped
-/// into a neutral "other". Colors are keyed by category, not by rank, so a
-/// category keeps its color as amounts shift.
-const Map<String, Color> _categoryColors = {
-  'groceries': Color(0xFF6FA06B), // green
-  'household': Color(0xFF5E86A8), // steel blue
-  'transport': Color(0xFFC79A3E), // gold
-  'entertainment': Color(0xFFC96A4E), // terracotta
-  'income': Color(0xFF4FA88B), // teal
-};
-
-/// Fallback hues for any category without a fixed color, so future categories
-/// still render distinctly.
-const List<Color> _fallbackColors = [
-  Color(0xFF8A6E9E),
-  Color(0xFF9E6E6E),
-  Color(0xFF6E9E97),
-  Color(0xFF9E8A6E),
-];
-
-const Color _otherColor = Color(0xFF6B7280); // slate grey
-
-Color _sliceColor(String? slug, int index) =>
-    _categoryColors[slug] ?? _fallbackColors[index % _fallbackColors.length];
-
+/// A donut of spending by category. Each category has its own muted hue (see
+/// category_colors.dart, shared with the home-screen widget) so the slices are
+/// told apart at a glance; the tail beyond [maxSlices] is grouped into a
+/// neutral "other".
 class SpendPie extends StatelessWidget {
   const SpendPie(this.summary, {super.key, this.maxSlices = 4});
 
@@ -56,13 +35,13 @@ class SpendPie extends StatelessWidget {
     for (var i = 0; i < entries.length; i++) {
       if (i < maxSlices) {
         slices.add(_Slice(categoryLabel(l10n, entries[i].category),
-            entries[i].amountCents.abs(), _sliceColor(entries[i].category, i)));
+            entries[i].amountCents.abs(), categoryColor(entries[i].category, i)));
       } else {
         final prior = slices.isNotEmpty && slices.last.isOther
             ? slices.removeLast().cents
             : 0;
         slices.add(_Slice(l10n.categoryOther,
-            prior + entries[i].amountCents.abs(), _otherColor, isOther: true));
+            prior + entries[i].amountCents.abs(), otherCategoryColor, isOther: true));
       }
     }
 

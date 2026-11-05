@@ -1269,6 +1269,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Edit {field}'**
   String settingsEditField(String field);
+
+  /// Home-screen widget: label above the net worth figure.
+  ///
+  /// In en, this message translates to:
+  /// **'Net worth'**
+  String get widgetNetWorth;
+
+  /// Home-screen widget: label above this month's spending; month is the month's name.
+  ///
+  /// In en, this message translates to:
+  /// **'Spent in {month}'**
+  String widgetSpentIn(String month);
+
+  /// Home-screen widget status line when a recent balance email has confirmed every account.
+  ///
+  /// In en, this message translates to:
+  /// **'{total, plural, =1{Balance confirmed} other{All {total} balances confirmed}}'**
+  String widgetBalancesAllConfirmed(int total);
+
+  /// Home-screen widget status line when some accounts have no recently confirmed balance.
+  ///
+  /// In en, this message translates to:
+  /// **'{confirmed} of {total} balances confirmed'**
+  String widgetBalancesSomeConfirmed(int confirmed, int total);
 }
 
 class _AppLocalizationsDelegate
