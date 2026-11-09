@@ -98,6 +98,7 @@ class RookDatabase {
         transfer_group_id INTEGER,
         is_transfer INTEGER NOT NULL DEFAULT 0,
         notes TEXT,
+        replaces_id INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         UNIQUE(account_id, dedupe_key)
@@ -217,6 +218,12 @@ class RookDatabase {
       // in the app to fix the parser.
       _ensureColumn('raw_messages', 'body_text', 'TEXT');
       _db.execute('PRAGMA user_version = 6');
+    }
+    if (version < 7) {
+      // A corrected transaction is a new row; this points it at the voided
+      // row it replaces, so the original stays in the ledger.
+      _ensureColumn('transactions', 'replaces_id', 'INTEGER');
+      _db.execute('PRAGMA user_version = 7');
     }
   }
 
@@ -444,11 +451,12 @@ class RookDatabase {
     required String dedupeKey,
     int? rawMessageId,
     bool isTransfer = false,
+    int? replacesId,
   }) {
     final now = _nowMs();
     _db.execute(
-      'INSERT INTO transactions (account_id, amount_cents, occurred_at, observed_at, posted_at, merchant_raw, merchant, category, category_source, detail, source, status, dedupe_key, raw_message_id, is_transfer, created_at, updated_at) '
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO transactions (account_id, amount_cents, occurred_at, observed_at, posted_at, merchant_raw, merchant, category, category_source, detail, source, status, dedupe_key, raw_message_id, is_transfer, replaces_id, created_at, updated_at) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         accountId,
         amountCents,
@@ -465,6 +473,7 @@ class RookDatabase {
         dedupeKey,
         rawMessageId,
         isTransfer ? 1 : 0,
+        replacesId,
         now,
         now,
       ],
@@ -548,7 +557,7 @@ class RookDatabase {
 
   int countTxnsForMerchant(String merchantNorm) {
     final r = _db.select(
-      'SELECT COUNT(*) AS c FROM transactions WHERE UPPER(merchant) = UPPER(?)',
+      "SELECT COUNT(*) AS c FROM transactions WHERE UPPER(merchant) = UPPER(?) AND status != 'voided'",
       [merchantNorm],
     );
     return r.first['c'] as int;
@@ -571,7 +580,7 @@ class RookDatabase {
 
   int defaultedCountSince(DateTime start) {
     final r = _db.select(
-      "SELECT COUNT(*) AS c FROM transactions WHERE category_source = 'default' AND is_transfer = 0 AND occurred_at >= ?",
+      "SELECT COUNT(*) AS c FROM transactions WHERE category_source = 'default' AND is_transfer = 0 AND status != 'voided' AND occurred_at >= ?",
       [_ms(start)],
     );
     return r.first['c'] as int;
@@ -639,6 +648,9 @@ class RookDatabase {
     if (status != null) {
       where.add('status = ?');
       args.add(status);
+    } else {
+      // A removed (voided) row stays in the ledger but out of every list.
+      where.add("status != 'voided'");
     }
     if (from != null) {
       where.add('occurred_at >= ?');
@@ -678,11 +690,11 @@ class RookDatabase {
   }
 
   ResultSet txnsBetween(int accountId, DateTime start, DateTime end) => _db.select(
-      'SELECT * FROM transactions WHERE account_id = ? AND occurred_at > ? AND occurred_at <= ?',
+      "SELECT * FROM transactions WHERE account_id = ? AND status != 'voided' AND occurred_at > ? AND occurred_at <= ?",
       [accountId, _ms(start), _ms(end)]);
 
   ResultSet transferPool(DateTime around, Duration window) => _db.select(
-        'SELECT * FROM transactions WHERE transfer_group_id IS NULL AND is_transfer = 0 AND occurred_at >= ? AND occurred_at <= ?',
+        "SELECT * FROM transactions WHERE transfer_group_id IS NULL AND is_transfer = 0 AND status != 'voided' AND occurred_at >= ? AND occurred_at <= ?",
         [_ms(around.subtract(window)), _ms(around.add(window))],
       );
 
@@ -709,6 +721,13 @@ class RookDatabase {
         [accountId]);
     return r.isEmpty ? null : r.first;
   }
+
+  /// Every balance recorded for an account, newest first: from email, and set
+  /// by the person.
+  ResultSet observationsFor(int accountId, {int limit = 50}) => _db.select(
+        'SELECT * FROM balance_observations WHERE account_id = ? ORDER BY as_of DESC, id DESC LIMIT ?',
+        [accountId, limit],
+      );
 
   Row? latestReconciledObservation(int accountId) {
     final r = _db.select(

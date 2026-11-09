@@ -262,16 +262,10 @@ abstract class AppLocalizations {
   /// **'Review'**
   String get overviewViewQueue;
 
-  /// Title of the banner shown when one or more accounts have unresolved drift.
+  /// Banner on the overview when accounts have had no recent balance. The accounts are named on the line below it.
   ///
   /// In en, this message translates to:
-  /// **'Balances need reconciling'**
-  String get driftBannerTitle;
-
-  /// Body of the drift banner, counts affected accounts.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{1 account has an unreconciled balance} other{{count} accounts have unreconciled balances}}'**
+  /// **'{count, plural, =1{1 balance is out of date} other{{count} balances are out of date}}'**
   String driftBannerBody(int count);
 
   /// Title of the accounts screen.
@@ -286,29 +280,17 @@ abstract class AppLocalizations {
   /// **'No accounts configured'**
   String get accountsEmpty;
 
-  /// Label for a checking or savings style account.
+  /// Heading over checking and savings accounts in the accounts list.
   ///
   /// In en, this message translates to:
-  /// **'Depository'**
+  /// **'Bank accounts'**
   String get accountTypeDepository;
 
-  /// Label for a credit card account.
+  /// Heading over credit card accounts in the accounts list.
   ///
   /// In en, this message translates to:
-  /// **'Credit'**
+  /// **'Credit cards'**
   String get accountTypeCredit;
-
-  /// Shows how recently the account balance was confirmed, time is a preformatted relative string.
-  ///
-  /// In en, this message translates to:
-  /// **'Last confirmed {time}'**
-  String accountLastConfirmed(String time);
-
-  /// Shown when an account has no confirmed balance yet.
-  ///
-  /// In en, this message translates to:
-  /// **'Never confirmed'**
-  String get accountNeverConfirmed;
 
   /// Stale indicator for an account whose balance has not been confirmed recently.
   ///
@@ -322,12 +304,6 @@ abstract class AppLocalizations {
   /// **'No feed is configured for this account. The balance shown may be from a file import, or absent.'**
   String get accountUnconfiguredNote;
 
-  /// Short secondary line for an unconfigured account row.
-  ///
-  /// In en, this message translates to:
-  /// **'no feed configured'**
-  String get accountUnconfiguredShort;
-
   /// Label for the net total across all accounts.
   ///
   /// In en, this message translates to:
@@ -339,30 +315,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Rename account'**
   String get accountRename;
-
-  /// Feed health badge when data is arriving as expected.
-  ///
-  /// In en, this message translates to:
-  /// **'Live'**
-  String get feedHealthLive;
-
-  /// Feed health badge when an expected anchor is overdue.
-  ///
-  /// In en, this message translates to:
-  /// **'Stale'**
-  String get feedHealthStale;
-
-  /// Feed health badge when a feed has gone quiet past twice its expected interval.
-  ///
-  /// In en, this message translates to:
-  /// **'Silent'**
-  String get feedHealthSilent;
-
-  /// Feed health badge for an account with no configured feed.
-  ///
-  /// In en, this message translates to:
-  /// **'Unconfigured'**
-  String get feedHealthUnconfigured;
 
   /// Title of the transactions screen.
   ///
@@ -457,7 +409,7 @@ abstract class AppLocalizations {
   /// Toggle that includes internal transfers in the list.
   ///
   /// In en, this message translates to:
-  /// **'Transfers'**
+  /// **'Show transfers'**
   String get txnIncludeTransfers;
 
   /// Day-group label for transactions that occurred today.
@@ -1018,12 +970,6 @@ abstract class AppLocalizations {
   /// **'Review in queue'**
   String get reconcileReviewInQueue;
 
-  /// States a transaction's current category above the picker.
-  ///
-  /// In en, this message translates to:
-  /// **'Currently {category}'**
-  String correctionCurrentLabel(String category);
-
   /// Toggle label to apply the correction to every transaction of a merchant.
   ///
   /// In en, this message translates to:
@@ -1041,24 +987,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'current'**
   String get correctionCurrentTag;
-
-  /// Anchor cadence label for a weekly balance feed.
-  ///
-  /// In en, this message translates to:
-  /// **'weekly'**
-  String get accountCadenceWeekly;
-
-  /// Anchor cadence label for a monthly statement feed.
-  ///
-  /// In en, this message translates to:
-  /// **'monthly'**
-  String get accountCadenceMonthly;
-
-  /// Anchor cadence label for an account with no balance feed.
-  ///
-  /// In en, this message translates to:
-  /// **'no anchor'**
-  String get accountCadenceNone;
 
   /// Label for the statement closing day field on account detail.
   ///
@@ -1293,6 +1221,330 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{confirmed} of {total} balances confirmed'**
   String widgetBalancesSomeConfirmed(int confirmed, int total);
+
+  /// Snackbar action that reverses what was just done.
+  ///
+  /// In en, this message translates to:
+  /// **'Undo'**
+  String get actionUndo;
+
+  /// Error under an amount field that does not hold a valid amount.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an amount, like 1,234.56'**
+  String get amountInvalid;
+
+  /// Account status when a balance email recently confirmed the balance. time is a relative time such as '2 days ago'.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirmed {time}'**
+  String accountStatusConfirmed(String time);
+
+  /// Account status when the latest balance was entered by hand. time is a relative time such as '2 days ago'.
+  ///
+  /// In en, this message translates to:
+  /// **'Set by you {time}'**
+  String accountStatusSetByYou(String time);
+
+  /// Account status when no balance has confirmed the account's figure yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Not confirmed yet'**
+  String get accountStatusNotConfirmed;
+
+  /// Account status when the balance emails for the account have stopped arriving.
+  ///
+  /// In en, this message translates to:
+  /// **'No balance email in {days, plural, =1{1 day} other{{days} days}}'**
+  String accountStatusNoEmail(int days);
+
+  /// Account status when no balance has been recorded for the account.
+  ///
+  /// In en, this message translates to:
+  /// **'No balance yet'**
+  String get accountStatusNoBalance;
+
+  /// Button and sheet title for entering an account's current balance by hand.
+  ///
+  /// In en, this message translates to:
+  /// **'Update balance'**
+  String get accountUpdateBalance;
+
+  /// Section heading on the account screen.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent transactions'**
+  String get accountRecentTransactions;
+
+  /// Section heading on the account screen, listing every recorded balance.
+  ///
+  /// In en, this message translates to:
+  /// **'Balance history'**
+  String get accountBalanceHistory;
+
+  /// Button on the account screen that opens the transactions list filtered to the account.
+  ///
+  /// In en, this message translates to:
+  /// **'See all transactions'**
+  String get accountSeeAllTransactions;
+
+  /// Shown on the account screen when the account has no transactions.
+  ///
+  /// In en, this message translates to:
+  /// **'No transactions yet'**
+  String get accountNoTransactions;
+
+  /// Shown on the account screen when no balance has been recorded.
+  ///
+  /// In en, this message translates to:
+  /// **'No balance yet. Update the balance to start counting from it.'**
+  String get accountNoBalanceHistory;
+
+  /// Balance history row: the balance came from an issuer email.
+  ///
+  /// In en, this message translates to:
+  /// **'From an email'**
+  String get balanceSourceEmail;
+
+  /// Balance history row: the balance was entered by hand.
+  ///
+  /// In en, this message translates to:
+  /// **'Set by you'**
+  String get balanceSourceManual;
+
+  /// Balance history row: the account's first recorded balance.
+  ///
+  /// In en, this message translates to:
+  /// **'Opening balance'**
+  String get balanceOpening;
+
+  /// Balance history row: the difference booked when this balance was applied. amount is a signed figure.
+  ///
+  /// In en, this message translates to:
+  /// **'Adjusted {amount}'**
+  String balanceAdjusted(String amount);
+
+  /// Balance history row for a balance that arrived after a newer one and so did not change anything.
+  ///
+  /// In en, this message translates to:
+  /// **'Older than the balance in use'**
+  String get balanceNotApplied;
+
+  /// Label of the balance field for a credit card.
+  ///
+  /// In en, this message translates to:
+  /// **'Amount owed'**
+  String get balanceFieldOwed;
+
+  /// Label of the balance field for a bank account.
+  ///
+  /// In en, this message translates to:
+  /// **'Current balance'**
+  String get balanceFieldCurrent;
+
+  /// Explains what saving a hand-entered balance does.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter what your bank shows right now. Rook counts from this figure and books any difference as an adjustment.'**
+  String get balanceSheetNote;
+
+  /// Live preview of the difference that saving this balance will book. amount is a signed figure.
+  ///
+  /// In en, this message translates to:
+  /// **'Books an adjustment of {amount}'**
+  String balanceAdjustmentPreview(String amount);
+
+  /// Live preview when the entered balance equals the current one.
+  ///
+  /// In en, this message translates to:
+  /// **'Matches the balance Rook has'**
+  String get balanceNoAdjustment;
+
+  /// Button that saves a hand-entered balance.
+  ///
+  /// In en, this message translates to:
+  /// **'Save balance'**
+  String get balanceSave;
+
+  /// Snackbar after a hand-entered balance is saved.
+  ///
+  /// In en, this message translates to:
+  /// **'Balance updated'**
+  String get balanceSaved;
+
+  /// Action, sheet title and button for adding a transaction by hand.
+  ///
+  /// In en, this message translates to:
+  /// **'Add transaction'**
+  String get txnAdd;
+
+  /// Button that saves an edited transaction.
+  ///
+  /// In en, this message translates to:
+  /// **'Save changes'**
+  String get txnSaveChanges;
+
+  /// Snackbar after a transaction is added by hand.
+  ///
+  /// In en, this message translates to:
+  /// **'Transaction added'**
+  String get txnAdded;
+
+  /// Button on a transaction that opens its amount, date and name for editing.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit details'**
+  String get txnEditDetails;
+
+  /// Button on a transaction that removes it. It can be undone.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get txnRemove;
+
+  /// Snackbar after a transaction is removed, with an undo action.
+  ///
+  /// In en, this message translates to:
+  /// **'Transaction removed'**
+  String get txnRemoved;
+
+  /// Label of the amount field when adding or editing a transaction.
+  ///
+  /// In en, this message translates to:
+  /// **'Amount'**
+  String get txnFieldAmount;
+
+  /// Label of the date field when adding or editing a transaction.
+  ///
+  /// In en, this message translates to:
+  /// **'Date'**
+  String get txnFieldDate;
+
+  /// Label of the account field when adding a transaction.
+  ///
+  /// In en, this message translates to:
+  /// **'Account'**
+  String get txnFieldAccount;
+
+  /// Choice for a transaction where money went out.
+  ///
+  /// In en, this message translates to:
+  /// **'Spent'**
+  String get txnSpent;
+
+  /// Choice for a transaction where money came in.
+  ///
+  /// In en, this message translates to:
+  /// **'Received'**
+  String get txnReceived;
+
+  /// Category choice that lets Rook's rules pick the category.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic'**
+  String get txnCategoryAutomatic;
+
+  /// Error when the merchant field is left empty.
+  ///
+  /// In en, this message translates to:
+  /// **'Add a merchant or description'**
+  String get txnMerchantRequired;
+
+  /// Note on the transaction form when the date falls before the account's latest recorded balance.
+  ///
+  /// In en, this message translates to:
+  /// **'This is dated before the latest balance, so it will not change the balance.'**
+  String get txnBeforeBalanceNote;
+
+  /// Where a transaction came from.
+  ///
+  /// In en, this message translates to:
+  /// **'From an email alert'**
+  String get txnSourceEmail;
+
+  /// Where a transaction came from.
+  ///
+  /// In en, this message translates to:
+  /// **'From a notification'**
+  String get txnSourcePush;
+
+  /// Where a transaction came from: entered or corrected by hand.
+  ///
+  /// In en, this message translates to:
+  /// **'Added by you'**
+  String get txnSourceManual;
+
+  /// Where a transaction came from.
+  ///
+  /// In en, this message translates to:
+  /// **'Imported'**
+  String get txnSourceImport;
+
+  /// Title of the adjustment booked by an account's first balance.
+  ///
+  /// In en, this message translates to:
+  /// **'Opening balance'**
+  String get txnTitleOpening;
+
+  /// Title of the adjustment booked when the balance is entered by hand.
+  ///
+  /// In en, this message translates to:
+  /// **'Balance update'**
+  String get txnTitleBalanceSet;
+
+  /// Title of the adjustment booked when a bank's balance differs from the transactions.
+  ///
+  /// In en, this message translates to:
+  /// **'Unexplained difference'**
+  String get txnTitleUnexplained;
+
+  /// Explains an adjustment row on its detail sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Rook booked this so the ledger matches the balance your bank reported.'**
+  String get txnAdjustmentNote;
+
+  /// Explains the adjustment booked by a hand-entered balance.
+  ///
+  /// In en, this message translates to:
+  /// **'Booked when you updated the balance, so the ledger matches it.'**
+  String get txnManualAdjustmentNote;
+
+  /// Explains a transfer on its detail sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'A transfer between your own accounts, so it is not counted as spending.'**
+  String get txnTransferNote;
+
+  /// Queue card button that opens the account the item is about.
+  ///
+  /// In en, this message translates to:
+  /// **'Open account'**
+  String get queueOpenAccount;
+
+  /// Queue card text for a large unexplained difference.
+  ///
+  /// In en, this message translates to:
+  /// **'A large difference was booked as unexplained. Check the balance and recent transactions.'**
+  String get queueBodyUnattributed;
+
+  /// Queue card text when the reconcile could not tell which of two transactions explains a difference.
+  ///
+  /// In en, this message translates to:
+  /// **'Two transactions near the balance date could explain a difference.'**
+  String get queueBodyBoundary;
+
+  /// Queue card text when a transfer has several possible matching legs.
+  ///
+  /// In en, this message translates to:
+  /// **'A payment matches more than one possible transfer.'**
+  String get queueBodyTransfer;
+
+  /// Queue card text when an account's balance feed went quiet.
+  ///
+  /// In en, this message translates to:
+  /// **'Balance emails have stopped arriving.'**
+  String get queueBodyFeedSilent;
 }
 
 class _AppLocalizationsDelegate

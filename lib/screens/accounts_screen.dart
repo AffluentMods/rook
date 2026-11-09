@@ -10,6 +10,7 @@ import '../widgets/account_card.dart';
 import '../widgets/empty_view.dart';
 import '../widgets/error_view.dart';
 import '../widgets/money_text.dart';
+import '../widgets/rename_account.dart';
 import '../widgets/scroll_fill.dart';
 import '../widgets/section_label.dart';
 
@@ -19,43 +20,6 @@ class AccountsScreen extends ConsumerWidget {
   const AccountsScreen({super.key});
 
   Future<void> _refresh(WidgetRef ref) => runSync(ref);
-
-  void _open(BuildContext context, WidgetRef ref, Account account) {
-    ref.read(txnAccountFilterProvider.notifier).state = account.id;
-    AppNavigation.of(context).goToTab(AppTab.transactions);
-  }
-
-  Future<void> _rename(
-      BuildContext context, WidgetRef ref, Account account) async {
-    final l10n = AppLocalizations.of(context);
-    final controller = TextEditingController(text: account.displayName);
-    final name = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: context.rook.ink2,
-        title: Text(l10n.accountRename),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(
-              filled: false, border: OutlineInputBorder(), isDense: true),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: Text(l10n.actionCancel)),
-          FilledButton(
-              onPressed: () =>
-                  Navigator.of(context).pop(controller.text.trim()),
-              child: Text(l10n.actionSave)),
-        ],
-      ),
-    );
-    if (name == null || name.isEmpty) return;
-    final repo = await ref.read(repositoryProvider.future);
-    repo.renameAccount(account.id, name);
-    ref.read(refreshTickProvider.notifier).state++;
-  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -100,8 +64,8 @@ class AccountsScreen extends ConsumerWidget {
                   for (final a in depository)
                     AccountCard(
                         account: a,
-                        onTap: () => _open(context, ref, a),
-                        onLongPress: () => _rename(context, ref, a)),
+                        onTap: () => openAccount(context, a.id),
+                        onLongPress: () => renameAccount(context, ref, a)),
                   const SizedBox(height: 18),
                 ],
                 if (credit.isNotEmpty) ...[
@@ -109,8 +73,8 @@ class AccountsScreen extends ConsumerWidget {
                   for (final a in credit)
                     AccountCard(
                         account: a,
-                        onTap: () => _open(context, ref, a),
-                        onLongPress: () => _rename(context, ref, a)),
+                        onTap: () => openAccount(context, a.id),
+                        onLongPress: () => renameAccount(context, ref, a)),
                 ],
                 const SizedBox(height: 20),
                 const Divider(),

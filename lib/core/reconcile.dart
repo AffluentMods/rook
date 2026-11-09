@@ -20,6 +20,7 @@ class ReconcileInput {
     required this.windowTxns,
     required this.alertFloorCents,
     this.floorToleranceMultiplier = 10,
+    this.allowBoundaryShift = true,
   });
 
   final int prevBalanceCents;
@@ -29,6 +30,10 @@ class ReconcileInput {
   final List<TxnView> windowTxns;
   final int alertFloorCents;
   final int floorToleranceMultiplier;
+
+  /// False for a balance the person entered: it must hold exactly as typed,
+  /// so no transaction is moved across its edge to explain a difference.
+  final bool allowBoundaryShift;
 }
 
 class ReconcileOutcome {
@@ -75,7 +80,7 @@ ReconcileOutcome computeReconciliation(ReconcileInput inp) {
   final matches = [
     for (final t in boundary) if (t.amountCents.abs() == drift.abs()) t
   ];
-  if (matches.length == 1) {
+  if (inp.allowBoundaryShift && matches.length == 1) {
     return ReconcileOutcome(
       expectedCents: expected,
       driftCents: drift,

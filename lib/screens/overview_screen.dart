@@ -27,20 +27,12 @@ class OverviewScreen extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final c = context.rook;
     final accountsAsync = ref.watch(accountsProvider);
-    final queueCount = ref.watch(queueProvider).valueOrNull?.length ?? 0;
 
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 16,
         title: Text(l10n.appTitle,
             style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
-        actions: [
-          IconButton(
-            onPressed: () => AppNavigation.of(context).goToTab(AppTab.queue),
-            icon: _InboxBadge(count: queueCount),
-          ),
-          const SizedBox(width: 4),
-        ],
       ),
       body: RefreshIndicator(
         color: c.bone,
@@ -57,33 +49,6 @@ class OverviewScreen extends ConsumerWidget {
   }
 }
 
-class _InboxBadge extends StatelessWidget {
-  const _InboxBadge({required this.count});
-  final int count;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.rook;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(Icons.inbox_outlined, size: 20, color: c.text2),
-        if (count > 0) ...[
-          const SizedBox(width: 5),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-            decoration: BoxDecoration(
-                color: c.uncertain, borderRadius: BorderRadius.circular(20)),
-            child: Text('$count',
-                style: rookNum(
-                    size: 11, weight: FontWeight.w500, color: const Color(0xFF412402))),
-          ),
-        ],
-      ],
-    );
-  }
-}
-
 class _Body extends ConsumerWidget {
   const _Body({required this.accounts});
   final List<Account> accounts;
@@ -95,11 +60,12 @@ class _Body extends ConsumerWidget {
     final netWorth =
         active.fold<int>(0, (sum, a) => sum + a.currentBalanceCents);
     final currency = active.isNotEmpty ? active.first.currency : 'USD';
-    final driftCount = accounts
-        .where((a) =>
-            a.feedHealth == FeedHealth.stale ||
+    final outOfDate = [
+      for (final a in active)
+        if (a.feedHealth == FeedHealth.stale ||
             a.feedHealth == FeedHealth.silent)
-        .length;
+          a
+    ];
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
@@ -112,10 +78,13 @@ class _Body extends ConsumerWidget {
             size: 34,
             weight: FontWeight.w500),
         const SizedBox(height: 20),
-        if (driftCount > 0) ...[
+        if (outOfDate.isNotEmpty) ...[
           DriftBanner(
-            affectedCount: driftCount,
-            onReview: () => AppNavigation.of(context).goToTab(AppTab.queue),
+            accounts: outOfDate,
+            // One account: straight to it, where its balance can be updated.
+            onReview: () => outOfDate.length == 1
+                ? openAccount(context, outOfDate.single.id)
+                : AppNavigation.of(context).goToTab(AppTab.accounts),
           ),
           const SizedBox(height: 22),
         ],
@@ -128,10 +97,7 @@ class _Body extends ConsumerWidget {
         for (final account in active)
           AccountCard(
             account: account,
-            onTap: () {
-              ref.read(txnAccountFilterProvider.notifier).state = account.id;
-              AppNavigation.of(context).goToTab(AppTab.transactions);
-            },
+            onTap: () => openAccount(context, account.id),
           ),
       ],
     );

@@ -4,12 +4,14 @@ import 'package:go_router/go_router.dart';
 
 import 'l10n/app_localizations.dart';
 import 'models/reconcile_result.dart';
+import 'screens/account_screen.dart';
 import 'screens/accounts_screen.dart';
 import 'screens/overview_screen.dart';
 import 'screens/queue_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/transactions_screen.dart';
 import 'state/providers.dart';
+import 'theme/app_theme.dart';
 import 'widgets/reconcile_result_sheet.dart';
 
 /// Tab indices, named so cross tab navigation reads clearly.
@@ -43,10 +45,21 @@ class AppNavigation extends InheritedWidget {
   bool updateShouldNotify(AppNavigation oldWidget) => false;
 }
 
+/// Opens an account's screen over whichever tab is showing; back returns there.
+void openAccount(BuildContext context, int accountId) =>
+    context.push('/account/$accountId');
+
 GoRouter buildRouter() {
   return GoRouter(
     initialLocation: '/overview',
     routes: [
+      // Above the tabs, so it covers the navigation bar and can be opened
+      // from any of them.
+      GoRoute(
+        path: '/account/:id',
+        builder: (context, state) => AccountScreen(
+            accountId: int.parse(state.pathParameters['id']!)),
+      ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) =>
             _RootScaffold(navigationShell: navigationShell),
@@ -128,6 +141,20 @@ class _RootScaffoldState extends ConsumerState<_RootScaffold> {
       }
     });
     final l10n = AppLocalizations.of(context);
+    final c = context.rook;
+    // The open review items, counted on the tab itself so the count is seen
+    // from every screen and the queue has one way in.
+    final queueCount = ref.watch(queueProvider).valueOrNull?.length ?? 0;
+    Widget queueIcon(IconData icon) => Badge(
+          isLabelVisible: queueCount > 0,
+          backgroundColor: c.uncertain,
+          label: Text('$queueCount',
+              style: rookNum(
+                  size: 10,
+                  weight: FontWeight.w600,
+                  color: const Color(0xFF412402))),
+          child: Icon(icon),
+        );
     return AppNavigation(
       goToTab: _go,
       child: Scaffold(
@@ -152,8 +179,8 @@ class _RootScaffoldState extends ConsumerState<_RootScaffold> {
               label: l10n.navTransactions,
             ),
             NavigationDestination(
-              icon: const Icon(Icons.rule_outlined),
-              selectedIcon: const Icon(Icons.rule),
+              icon: queueIcon(Icons.rule_outlined),
+              selectedIcon: queueIcon(Icons.rule),
               label: l10n.navQueue,
             ),
             NavigationDestination(

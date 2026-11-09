@@ -8,6 +8,8 @@ import 'package:rook/data/ledger_repository.dart';
 import 'package:rook/data/rook_database.dart';
 import 'package:rook/ingest/email_view.dart';
 import 'package:rook/ingest/registry.dart';
+import 'package:rook/models/account.dart';
+import 'package:rook/models/transaction.dart';
 
 // Ledger behavior over a real SQLite database in a temp directory, driven
 // through the same ingest entry point sync uses. Fake card numbers and amounts.
@@ -190,5 +192,142 @@ void main() {
     final recent = DateTime.now().subtract(const Duration(days: 3));
     ingest(_citiWeekly(DateTime(recent.year, recent.month, recent.day), '90.00'));
     expect(openQueue('unattributed'), 1);
+  });
+
+  group('manual edits', () {
+    final now = DateTime.now();
+    DateTime daysAgo(int d) => now.subtract(Duration(days: d));
+
+    int amexAccount() => db.accountIdByInstitutionLast4('amex', '55555')!;
+    Account account(int id) =>
+        repo.accountsWithBalances().singleWhere((a) => a.id == id);
+    List<int> listedIds(int id) =>
+        [for (final t in repo.transactions(accountId: id)) t.id];
+
+    test('a balance set by hand shows exactly as entered', () {
+      ingest(_amexPurchase('55555', '12.00', daysAgo(4)));
+      final id = amexAccount();
+      expect(account(id).currentBalanceCents, -1200);
+
+      // A card's balance is entered as what is owed, and stored as debt.
+      expect(repo.setBalance(id, 50000, asOf: daysAgo(3)), -48800);
+      expect(account(id).currentBalanceCents, -50000);
+      expect(account(id).lastObservationManual, isTrue);
+
+      repo.addTransaction(
+          accountId: id,
+          amountCents: -2000,
+          occurredAt: daysAgo(2),
+          merchant: 'Corner Store');
+      expect(account(id).currentBalanceCents, -52000);
+
+      // The second balance books only the new difference, labeled as set by
+      // hand, and raises nothing to review: the person just did the review.
+      expect(repo.setBalance(id, 51000, asOf: daysAgo(1)), 1000);
+      expect(account(id).currentBalanceCents, -51000);
+      final adjustment = repo
+          .transactions(accountId: id)
+          .firstWhere((t) => t.merchant == AdjustmentKind.manual);
+      expect(adjustment.amountCents, 1000);
+      expect(openQueue('unattributed'), 0);
+      expect(repo.drainReconcileResults(), isEmpty);
+
+      final history = repo.balanceHistory(id);
+      expect(history.map((e) => e.balanceCents), [-51000, -50000]);
+      expect(history.first.isManual, isTrue);
+      expect(history.last.isOpening, isTrue);
+    });
+
+    test('a balance set by hand moves no transaction across its edge', () {
+      ingest(_amexPurchase('55555', '12.00', daysAgo(4)));
+      final id = amexAccount();
+      repo.setBalance(id, 10000, asOf: daysAgo(3));
+      // Near the next balance's edge, and the size of the coming difference:
+      // an email balance would shift it past the edge instead of booking.
+      repo.addTransaction(
+          accountId: id,
+          amountCents: -2500,
+          occurredAt: now.subtract(const Duration(hours: 2)),
+          merchant: 'Corner Store');
+      repo.setBalance(id, 10000, asOf: now.subtract(const Duration(hours: 1)));
+      expect(account(id).currentBalanceCents, -10000);
+    });
+
+    test('a balance set the same morning as an email balance applies', () {
+      ingest(_citiWeekly(DateTime(now.year, now.month, now.day), '62.39'));
+      final id = citiAccount();
+      // The email states today's date, which sits at noon; set before then.
+      repo.setBalance(id, 7000,
+          asOf: DateTime(now.year, now.month, now.day, 9));
+      expect(account(id).currentBalanceCents, -7000);
+    });
+
+    test('a removed transaction stops counting, and undo restores it', () {
+      ingest(_amexPurchase('55555', '12.00', daysAgo(2)));
+      final id = amexAccount();
+      final txn = repo.transactions(accountId: id).single;
+
+      final status = repo.removeTransaction(txn.id);
+      expect(account(id).currentBalanceCents, 0);
+      expect(listedIds(id), isEmpty);
+      expect(repo.spendSummary(from: daysAgo(30)).totalCents, 0);
+
+      repo.restoreTransaction(txn.id, status);
+      expect(account(id).currentBalanceCents, -1200);
+      expect(listedIds(id), [txn.id]);
+    });
+
+    test('a corrected amount replaces the row, and its alert cannot return it',
+        () {
+      final purchase = _amexPurchase('55555', '12.00', daysAgo(2));
+      ingest(purchase);
+      final id = amexAccount();
+      final original = repo.transactions(accountId: id).single;
+
+      final corrected = repo.editTransaction(original.id, amountCents: -1500);
+      expect(corrected, isNot(original.id));
+      expect(db.txnById(original.id)!['status'], 'voided');
+      expect(db.txnById(corrected)!['replaces_id'], original.id);
+      expect(account(id).currentBalanceCents, -1500);
+
+      // The same alert delivered again still matches the voided original.
+      ingest(purchase);
+      expect(listedIds(id), [corrected]);
+      expect(account(id).currentBalanceCents, -1500);
+    });
+
+    test('a new name is changed in place', () {
+      ingest(_amexPurchase('55555', '12.00', daysAgo(2)));
+      final id = amexAccount();
+      final original = repo.transactions(accountId: id).single;
+
+      expect(repo.editTransaction(original.id, merchant: 'Corner Store'),
+          original.id);
+      expect(repo.transactions(accountId: id).single.merchant, 'Corner Store');
+    });
+
+    test('an added transaction counts only after the latest balance', () {
+      ingest(_amexPurchase('55555', '12.00', daysAgo(4)));
+      final id = amexAccount();
+      repo.setBalance(id, 10000, asOf: daysAgo(2));
+
+      repo.addTransaction(
+          accountId: id,
+          amountCents: -500,
+          occurredAt: daysAgo(3),
+          merchant: 'Before');
+      expect(account(id).currentBalanceCents, -10000);
+
+      final refund = repo.addTransaction(
+          accountId: id,
+          amountCents: 700,
+          occurredAt: daysAgo(1),
+          merchant: 'Store refund');
+      expect(account(id).currentBalanceCents, -9300);
+      // Money in that no rule recognizes counts as income.
+      final row = db.txnById(refund)!;
+      expect(row['category'], 'income');
+      expect(row['source'], 'manual');
+    });
   });
 }

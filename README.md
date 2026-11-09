@@ -123,6 +123,18 @@ many balances are confirmed (by the same certainty rule as the app), and recent
 transactions. Tapping it opens the app. It renders from a local snapshot, so it
 works with the app closed and no network.
 
+## Fixing things by hand
+
+Tap an account to update its balance from what your bank's app shows, add a
+transaction the alerts missed, or see every balance it has recorded. Tap a
+transaction to change its category, correct its amount, date or name, or remove
+it (with undo).
+
+Edits follow the same rules as everything else. A balance you enter is a new
+balance, not an overwrite: the difference is booked as an adjustment, so the
+ledger still adds up. A corrected or removed transaction is voided rather than
+deleted, so it stays in the ledger and its alert cannot bring it back.
+
 ## Adding an issuer
 
 1. Write `lib/ingest/parsers/<issuer>.dart` implementing `MailParser`. Extract

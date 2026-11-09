@@ -46,6 +46,19 @@ enum TxnSource {
   }
 }
 
+/// What a reconcile adjustment stores as its merchant. Screens show a
+/// localized title instead. The values are persisted, so they never change.
+abstract final class AdjustmentKind {
+  /// The first balance of an account: everything before tracking began.
+  static const opening = 'opening balance';
+
+  /// A difference an issuer's balance revealed that no transaction explains.
+  static const unexplained = 'unattributed';
+
+  /// The difference booked when the person set the balance by hand.
+  static const manual = 'balance set';
+}
+
 /// A single ledger transaction.
 ///
 /// Named [LedgerTransaction] rather than Transaction to avoid colliding with
@@ -115,6 +128,17 @@ class LedgerTransaction {
   final String? notes;
 
   bool get isPending => postedAt == null;
+
+  /// True for a row reconciliation booked to make the ledger match a stated
+  /// balance, rather than something that happened at a store.
+  bool get isAdjustment =>
+      source == TxnSource.unattributed || category == 'unattributed';
+
+  /// Whether to call it pending: a card authorization not yet posted. A row
+  /// the person entered, or one reconciliation booked, never posts, so it is
+  /// never pending.
+  bool get showsAsPending =>
+      isPending && !isAdjustment && source != TxnSource.manual;
 
   /// True when the category was assigned by the catch-all rather than a rule,
   /// override, or enrichment.

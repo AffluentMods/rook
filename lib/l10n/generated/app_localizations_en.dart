@@ -106,15 +106,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get overviewViewQueue => 'Review';
 
   @override
-  String get driftBannerTitle => 'Balances need reconciling';
-
-  @override
   String driftBannerBody(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count accounts have unreconciled balances',
-      one: '1 account has an unreconciled balance',
+      other: '$count balances are out of date',
+      one: '1 balance is out of date',
     );
     return '$_temp0';
   }
@@ -126,18 +123,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accountsEmpty => 'No accounts configured';
 
   @override
-  String get accountTypeDepository => 'Depository';
+  String get accountTypeDepository => 'Bank accounts';
 
   @override
-  String get accountTypeCredit => 'Credit';
-
-  @override
-  String accountLastConfirmed(String time) {
-    return 'Last confirmed $time';
-  }
-
-  @override
-  String get accountNeverConfirmed => 'Never confirmed';
+  String get accountTypeCredit => 'Credit cards';
 
   @override
   String accountStaleWarning(int days) {
@@ -155,25 +144,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'No feed is configured for this account. The balance shown may be from a file import, or absent.';
 
   @override
-  String get accountUnconfiguredShort => 'no feed configured';
-
-  @override
   String get accountsNet => 'Net';
 
   @override
   String get accountRename => 'Rename account';
-
-  @override
-  String get feedHealthLive => 'Live';
-
-  @override
-  String get feedHealthStale => 'Stale';
-
-  @override
-  String get feedHealthSilent => 'Silent';
-
-  @override
-  String get feedHealthUnconfigured => 'Unconfigured';
 
   @override
   String get transactionsTitle => 'Transactions';
@@ -221,7 +195,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get txnFilterAllAccounts => 'All accounts';
 
   @override
-  String get txnIncludeTransfers => 'Transfers';
+  String get txnIncludeTransfers => 'Show transfers';
 
   @override
   String get txnDayToday => 'today';
@@ -562,11 +536,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get reconcileReviewInQueue => 'Review in queue';
 
   @override
-  String correctionCurrentLabel(String category) {
-    return 'Currently $category';
-  }
-
-  @override
   String correctionRemember(String merchant) {
     return 'Remember for all $merchant';
   }
@@ -584,15 +553,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get correctionCurrentTag => 'current';
-
-  @override
-  String get accountCadenceWeekly => 'weekly';
-
-  @override
-  String get accountCadenceMonthly => 'monthly';
-
-  @override
-  String get accountCadenceNone => 'no anchor';
 
   @override
   String get accountCloseDay => 'Statement close day';
@@ -756,4 +716,191 @@ class AppLocalizationsEn extends AppLocalizations {
   String widgetBalancesSomeConfirmed(int confirmed, int total) {
     return '$confirmed of $total balances confirmed';
   }
+
+  @override
+  String get actionUndo => 'Undo';
+
+  @override
+  String get amountInvalid => 'Enter an amount, like 1,234.56';
+
+  @override
+  String accountStatusConfirmed(String time) {
+    return 'Confirmed $time';
+  }
+
+  @override
+  String accountStatusSetByYou(String time) {
+    return 'Set by you $time';
+  }
+
+  @override
+  String get accountStatusNotConfirmed => 'Not confirmed yet';
+
+  @override
+  String accountStatusNoEmail(int days) {
+    String _temp0 = intl.Intl.pluralLogic(
+      days,
+      locale: localeName,
+      other: '$days days',
+      one: '1 day',
+    );
+    return 'No balance email in $_temp0';
+  }
+
+  @override
+  String get accountStatusNoBalance => 'No balance yet';
+
+  @override
+  String get accountUpdateBalance => 'Update balance';
+
+  @override
+  String get accountRecentTransactions => 'Recent transactions';
+
+  @override
+  String get accountBalanceHistory => 'Balance history';
+
+  @override
+  String get accountSeeAllTransactions => 'See all transactions';
+
+  @override
+  String get accountNoTransactions => 'No transactions yet';
+
+  @override
+  String get accountNoBalanceHistory =>
+      'No balance yet. Update the balance to start counting from it.';
+
+  @override
+  String get balanceSourceEmail => 'From an email';
+
+  @override
+  String get balanceSourceManual => 'Set by you';
+
+  @override
+  String get balanceOpening => 'Opening balance';
+
+  @override
+  String balanceAdjusted(String amount) {
+    return 'Adjusted $amount';
+  }
+
+  @override
+  String get balanceNotApplied => 'Older than the balance in use';
+
+  @override
+  String get balanceFieldOwed => 'Amount owed';
+
+  @override
+  String get balanceFieldCurrent => 'Current balance';
+
+  @override
+  String get balanceSheetNote =>
+      'Enter what your bank shows right now. Rook counts from this figure and books any difference as an adjustment.';
+
+  @override
+  String balanceAdjustmentPreview(String amount) {
+    return 'Books an adjustment of $amount';
+  }
+
+  @override
+  String get balanceNoAdjustment => 'Matches the balance Rook has';
+
+  @override
+  String get balanceSave => 'Save balance';
+
+  @override
+  String get balanceSaved => 'Balance updated';
+
+  @override
+  String get txnAdd => 'Add transaction';
+
+  @override
+  String get txnSaveChanges => 'Save changes';
+
+  @override
+  String get txnAdded => 'Transaction added';
+
+  @override
+  String get txnEditDetails => 'Edit details';
+
+  @override
+  String get txnRemove => 'Remove';
+
+  @override
+  String get txnRemoved => 'Transaction removed';
+
+  @override
+  String get txnFieldAmount => 'Amount';
+
+  @override
+  String get txnFieldDate => 'Date';
+
+  @override
+  String get txnFieldAccount => 'Account';
+
+  @override
+  String get txnSpent => 'Spent';
+
+  @override
+  String get txnReceived => 'Received';
+
+  @override
+  String get txnCategoryAutomatic => 'Automatic';
+
+  @override
+  String get txnMerchantRequired => 'Add a merchant or description';
+
+  @override
+  String get txnBeforeBalanceNote =>
+      'This is dated before the latest balance, so it will not change the balance.';
+
+  @override
+  String get txnSourceEmail => 'From an email alert';
+
+  @override
+  String get txnSourcePush => 'From a notification';
+
+  @override
+  String get txnSourceManual => 'Added by you';
+
+  @override
+  String get txnSourceImport => 'Imported';
+
+  @override
+  String get txnTitleOpening => 'Opening balance';
+
+  @override
+  String get txnTitleBalanceSet => 'Balance update';
+
+  @override
+  String get txnTitleUnexplained => 'Unexplained difference';
+
+  @override
+  String get txnAdjustmentNote =>
+      'Rook booked this so the ledger matches the balance your bank reported.';
+
+  @override
+  String get txnManualAdjustmentNote =>
+      'Booked when you updated the balance, so the ledger matches it.';
+
+  @override
+  String get txnTransferNote =>
+      'A transfer between your own accounts, so it is not counted as spending.';
+
+  @override
+  String get queueOpenAccount => 'Open account';
+
+  @override
+  String get queueBodyUnattributed =>
+      'A large difference was booked as unexplained. Check the balance and recent transactions.';
+
+  @override
+  String get queueBodyBoundary =>
+      'Two transactions near the balance date could explain a difference.';
+
+  @override
+  String get queueBodyTransfer =>
+      'A payment matches more than one possible transfer.';
+
+  @override
+  String get queueBodyFeedSilent => 'Balance emails have stopped arriving.';
 }

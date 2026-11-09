@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/ledger_repository.dart';
 import '../data/rook_database.dart';
 import '../models/account.dart';
+import '../models/balance_entry.dart';
 import '../models/health.dart';
 import '../models/queue_item.dart';
 import '../models/reconcile_result.dart';
@@ -87,6 +88,25 @@ final transactionsProvider = FutureProvider.autoDispose
     includeTransfers: query.includeTransfers,
   );
 });
+
+/// An account's recorded balances, newest first.
+final balanceHistoryProvider = FutureProvider.autoDispose
+    .family<List<BalanceEntry>, int>((ref, accountId) async {
+  final repo = await _repo(ref);
+  return repo.balanceHistory(accountId);
+});
+
+/// What to run after the person edits the ledger by hand: refresh every screen
+/// and the home-screen widget. Read up front, so an undo can still run it after
+/// the screen that made the edit has closed.
+Future<void> Function() editRefresher(WidgetRef ref) {
+  final tick = ref.read(refreshTickProvider.notifier);
+  final repo = ref.read(repositoryProvider.future);
+  return () async {
+    tick.state++;
+    await WidgetBridge.update(await repo);
+  };
+}
 
 final txnAccountFilterProvider = StateProvider<int?>((ref) => null);
 final txnIncludeTransfersProvider = StateProvider<bool>((ref) => false);

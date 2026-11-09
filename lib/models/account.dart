@@ -64,6 +64,7 @@ class Account {
     this.expectedAnchorDays,
     this.lastConfirmedAt,
     this.lastObservationAt,
+    this.lastObservationManual = false,
   });
 
   final int id;
@@ -91,7 +92,15 @@ class Account {
   /// When any balance observation last arrived, null if none.
   final DateTime? lastObservationAt;
 
+  /// True when the latest balance is one the person set, not one an email
+  /// stated.
+  final bool lastObservationManual;
+
   bool get isConfigured => feedHealth != FeedHealth.unconfigured;
+
+  /// Whether there is a balance to show: a feed is set up, or a balance has
+  /// been recorded some other way (set by hand).
+  bool get hasBalance => isConfigured || lastObservationAt != null;
 
   factory Account.fromJson(Map<String, dynamic> json) {
     return Account(

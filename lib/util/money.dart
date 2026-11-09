@@ -45,4 +45,25 @@ class Money {
     final format = NumberFormat('#,##0.00', localeName);
     return format.format(cents / 100.0);
   }
+
+  /// Parses an amount a person typed into integer cents, with no floating
+  /// point: "1,234.5" is 123450 and "-20" is -2000. A dollar sign, grouping
+  /// commas and spaces are ignored. Returns null for anything else, including
+  /// more than two decimal places.
+  static int? parseCents(String input) {
+    var s = input.replaceAll(RegExp(r'[\s,$]'), '');
+    var negative = false;
+    if (s.startsWith('-')) {
+      negative = true;
+      s = s.substring(1);
+    }
+    final m = RegExp(r'^(\d{0,12})(?:\.(\d{0,2}))?$').firstMatch(s);
+    if (m == null) return null;
+    final whole = m.group(1)!;
+    final fraction = m.group(2) ?? '';
+    if (whole.isEmpty && fraction.isEmpty) return null;
+    final cents = (whole.isEmpty ? 0 : int.parse(whole)) * 100 +
+        (fraction.isEmpty ? 0 : int.parse(fraction.padRight(2, '0')));
+    return negative ? -cents : cents;
+  }
 }

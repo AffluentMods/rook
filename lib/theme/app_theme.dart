@@ -99,6 +99,11 @@ class AppTheme {
       onPrimary: _c.ink0,
       secondary: _c.bone,
       onSecondary: _c.ink0,
+      // A selected segment fills with this. Left unset it falls back to
+      // Material's teal, a color Rook does not have; bone matches a selected
+      // filter pill.
+      secondaryContainer: _c.bone,
+      onSecondaryContainer: _c.ink0,
       onSurfaceVariant: _c.text2,
       outline: _c.lineStronger,
       outlineVariant: _c.lineStrong,
@@ -184,6 +189,9 @@ class AppTheme {
       snackBarTheme: const SnackBarThemeData(
         backgroundColor: Color(0xFF23272E),
         contentTextStyle: TextStyle(color: Color(0xFFE9E7E2)),
+        // Bone, like all chrome: the default action color is dark on this
+        // ground and an Undo has to be seen.
+        actionTextColor: Color(0xFFE9E7E2),
         behavior: SnackBarBehavior.floating,
       ),
       extensions: const [_c],

@@ -57,8 +57,10 @@ class StatusRule extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Painted in front of the child: a row with its own background (a banner,
+    // a queue card) would otherwise cover its own rule.
     final content = CustomPaint(
-      painter: _LeftRulePainter(
+      foregroundPainter: _LeftRulePainter(
         color: _ruleColor(context, status),
         dashed: status == RowStatus.provisional,
       ),

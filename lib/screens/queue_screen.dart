@@ -3,7 +3,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/app_localizations.dart';
+import '../models/account.dart';
 import '../models/queue_item.dart';
+import '../router.dart';
 import '../state/providers.dart';
 import '../theme/app_theme.dart';
 import '../util/relative_time.dart';
@@ -104,6 +106,24 @@ IconData _kindIcon(QueueKind kind) {
 RowStatus _kindStatus(QueueKind kind) =>
     kind == QueueKind.parseFailure ? RowStatus.broken : RowStatus.unattributed;
 
+/// What the item is about, in words. A parse failure keeps its stored summary,
+/// which names the message; the rest are described by kind.
+String _kindBody(AppLocalizations l10n, QueueItem item) {
+  switch (item.kind) {
+    case QueueKind.unattributed:
+      return l10n.queueBodyUnattributed;
+    case QueueKind.boundaryAmbiguous:
+      return l10n.queueBodyBoundary;
+    case QueueKind.unmatchedTransfer:
+      return l10n.queueBodyTransfer;
+    case QueueKind.feedSilent:
+      return l10n.queueBodyFeedSilent;
+    case QueueKind.parseFailure:
+    case QueueKind.unknown:
+      return item.summary;
+  }
+}
+
 class _QueueCard extends ConsumerStatefulWidget {
   const _QueueCard({required this.item});
   final QueueItem item;
@@ -159,6 +179,10 @@ class _QueueCardState extends ConsumerState<_QueueCard> {
     final item = widget.item;
     final kindColor =
         item.kind == QueueKind.parseFailure ? c.broken : c.uncertain;
+    Account? account;
+    for (final a in ref.watch(accountsProvider).valueOrNull ?? const []) {
+      if (a.id == item.accountId) account = a;
+    }
 
     return StatusRule(
       status: _kindStatus(item.kind),
@@ -179,10 +203,17 @@ class _QueueCardState extends ConsumerState<_QueueCard> {
                   style: TextStyle(fontSize: 11, color: c.text3)),
             ],
           ),
-          const SizedBox(height: 7),
-          Text(item.summary,
-              style: theme.textTheme.bodyMedium
-                  ?.copyWith(fontSize: 13, color: c.bone)),
+          const SizedBox(height: 8),
+          if (account != null) ...[
+            Text(account.displayName,
+                style: theme.textTheme.bodyMedium?.copyWith(color: c.bone)),
+            const SizedBox(height: 2),
+          ],
+          Text(_kindBody(l10n, item),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                  fontSize: 13,
+                  color: account != null ? c.text2 : c.bone,
+                  height: 1.4)),
           const SizedBox(height: 10),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
@@ -190,6 +221,10 @@ class _QueueCardState extends ConsumerState<_QueueCard> {
               if (item.kind == QueueKind.parseFailure)
                 TextButton(
                     onPressed: _viewEmail, child: Text(l10n.queueViewEmail)),
+              if (account != null)
+                TextButton(
+                    onPressed: () => openAccount(context, account!.id),
+                    child: Text(l10n.queueOpenAccount)),
               const SizedBox(width: 8),
               OutlinedButton(
                 onPressed: _resolving ? null : _resolve,

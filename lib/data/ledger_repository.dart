@@ -15,6 +15,7 @@ import '../ingest/parser.dart';
 import '../ingest/parsers/amazon_enrichment.dart';
 import '../ingest/registry.dart';
 import '../models/account.dart';
+import '../models/balance_entry.dart';
 import '../models/category.dart';
 import '../models/health.dart';
 import '../models/queue_item.dart';
@@ -126,6 +127,166 @@ class LedgerRepository {
   /// Renames an account, so an auto-created name ("Capital One ••1234") can be
   /// changed to whatever the user calls it.
   void renameAccount(int id, String name) => db.setAccountName(id, name);
+
+  // ── Manual edits ────────────────────────────────────────────────
+  // What the person corrects by hand follows the same rule as everything else
+  // in the ledger: a correction is a new row, never an overwrite.
+
+  /// An account's recorded balances, newest first, each with the adjustment
+  /// its reconcile booked.
+  List<BalanceEntry> balanceHistory(int accountId, {int limit = 50}) => [
+        for (final r in db.observationsFor(accountId, limit: limit))
+          BalanceEntry(
+            id: r['id'] as int,
+            balanceCents: r['balance_cents'] as int,
+            asOf: _dt(r['as_of']),
+            source: r['source'] as String,
+            applied: r['reconciled_at'] != null,
+            adjustmentCents: r['drift_cents'] as int?,
+            isOpening: (r['is_opening'] as int) == 1,
+          )
+      ];
+
+  /// Records a balance the person read from their bank, as of now. Like a
+  /// balance email it is a new observation: it reconciles against the one
+  /// before, and any difference is booked as an adjustment, so the ledger still
+  /// adds up and the account shows exactly what was entered. [statedCents] is
+  /// the figure as the bank states it, so for a card it is what is owed.
+  /// [asOf] defaults to now. Returns the adjustment booked, zero when the
+  /// ledger already agreed.
+  int setBalance(int accountId, int statedCents, {DateTime? asOf}) {
+    final row = db.accountRowById(accountId);
+    if (row == null) throw ArgumentError('no account $accountId');
+    final isCredit = (row['account_type'] as String?) == 'credit';
+    final stored =
+        storedBalanceCents(isCredit: isCredit, statedCents: statedCents);
+    // What the person enters is the newest word on the balance. An email can
+    // state a date later than the moment it lands (statement dates sit at
+    // noon), so a balance set the same morning goes just after it rather than
+    // being filed as history.
+    var when = (asOf ?? DateTime.now()).toUtc();
+    final latest = db.latestReconciledObservation(accountId);
+    if (latest != null) {
+      final latestAt = _dt(latest['as_of']);
+      if (!when.isAfter(latestAt)) {
+        when = latestAt.add(const Duration(seconds: 1));
+      }
+    }
+    final obsId = db.insertObservation(
+      accountId: accountId,
+      balanceCents: stored,
+      asOf: when,
+      asOfIsExact: true,
+      source: 'manual',
+    );
+    return _reconcileAccount(accountId, obsId, stored, when, manual: true);
+  }
+
+  /// Adds a transaction the alerts missed, such as cash or a card that sends
+  /// none. It is marked as added by the person and stays provisional until a
+  /// balance confirms it. With no [category], the category engine decides, and
+  /// money coming in counts as income unless a rule says otherwise. Returns
+  /// the new row's id.
+  int addTransaction({
+    required int accountId,
+    required int amountCents,
+    required DateTime occurredAt,
+    DateTime? observedAt,
+    required String merchant,
+    Category? category,
+  }) {
+    final name = merchant.trim();
+    var cat = category;
+    var source = CategorySource.user;
+    if (cat == null) {
+      final guess = categorize(normalizeMerchant(name), null,
+          overrides: db.allMerchantOverrides());
+      cat = guess.category;
+      source = guess.source;
+      if (amountCents > 0 && source == CategorySource.defaulted) {
+        cat = Category.income;
+        source = CategorySource.rule;
+      }
+    }
+    final id = db.insertTxn(
+      accountId: accountId,
+      amountCents: amountCents,
+      occurredAt: occurredAt,
+      observedAt: observedAt,
+      merchantRaw: name,
+      merchant: name,
+      category: cat.slug,
+      categorySource: source.slug,
+      source: 'manual',
+      dedupeKey: _manualKey(accountId),
+    );
+    _matchTransfers(id);
+    return id;
+  }
+
+  /// Corrects a transaction. A new name is a label, changed in place. A new
+  /// amount or date corrects money, so the original is voided (kept, and still
+  /// known to dedupe, so its alert cannot bring it back) and a corrected row
+  /// replaces it. Returns the id of the row that now stands for it.
+  int editTransaction(int id,
+      {int? amountCents, DateTime? occurredAt, String? merchant}) {
+    final r = db.txnById(id);
+    if (r == null) throw ArgumentError('no transaction $id');
+    final name = merchant?.trim();
+    final renamed = name != null && name.isNotEmpty && name != r['merchant'];
+    final amount = amountCents ?? r['amount_cents'] as int;
+    final when = occurredAt ?? _dt(r['occurred_at']);
+    final newAmount = amount != r['amount_cents'];
+    final newDate =
+        when.toUtc().millisecondsSinceEpoch != r['occurred_at'] as int;
+    if (!newAmount && !newDate) {
+      if (renamed) db.updateTxnFields(id, merchant: name);
+      return id;
+    }
+    final accountId = r['account_id'] as int;
+    db.setTxnStatus(id, 'voided');
+    final newId = db.insertTxn(
+      accountId: accountId,
+      amountCents: amount,
+      occurredAt: when,
+      // The alert's time no longer applies once the date is corrected.
+      observedAt: newDate ? null : _dtn(r['observed_at']),
+      postedAt: _dtn(r['posted_at']),
+      merchantRaw: r['merchant_raw'] as String?,
+      merchant: renamed ? name : r['merchant'] as String?,
+      category: r['category'] as String?,
+      categorySource: r['category_source'] as String,
+      detail: r['detail'] as String?,
+      source: 'manual',
+      dedupeKey: _manualKey(accountId),
+      rawMessageId: r['raw_message_id'] as int?,
+      isTransfer: (r['is_transfer'] as int) == 1,
+      replacesId: id,
+    );
+    final group = r['transfer_group_id'] as int?;
+    if (group != null) db.assignTransferGroup(newId, group);
+    return newId;
+  }
+
+  /// Removes a transaction by voiding it: it stops counting everywhere but
+  /// stays in the ledger, so [restoreTransaction] can bring it back, and dedupe
+  /// still recognizes it if its alert arrives again. Returns its status before
+  /// removal, for the undo.
+  String removeTransaction(int id) {
+    final r = db.txnById(id);
+    if (r == null) throw ArgumentError('no transaction $id');
+    db.setTxnStatus(id, 'voided');
+    return r['status'] as String;
+  }
+
+  /// Undoes [removeTransaction], putting back the status it had.
+  void restoreTransaction(int id, String status) => db.setTxnStatus(id, status);
+
+  var _manualSeq = 0;
+
+  /// A dedupe key no alert can produce, for a row the person made.
+  String _manualKey(int accountId) => dedupeKeyExternal(accountId,
+      'manual:${DateTime.now().microsecondsSinceEpoch}:${_manualSeq++}');
 
   /// Checkpoints the write-ahead log and returns the ledger file path, ready to
   /// be shared out as a backup.
@@ -654,10 +815,15 @@ class LedgerRepository {
     }
   }
 
-  void _reconcileAccount(
-      int accountId, int obsId, int obsBalance, DateTime obsAsOf) {
+  /// Reconciles an account against a new balance and returns the adjustment
+  /// booked. A [manual] balance (one the person set) must come out exactly as
+  /// entered: no boundary shift, the whole difference booked as one adjustment,
+  /// and no review item or result sheet, since the person just did the review.
+  int _reconcileAccount(
+      int accountId, int obsId, int obsBalance, DateTime obsAsOf,
+      {bool manual = false}) {
     final accountRow = db.accountRowById(accountId);
-    if (accountRow == null) return;
+    if (accountRow == null) return 0;
     final floor = accountRow['alert_floor_cents'] as int;
     final prevObs = db.latestReconciledObservation(accountId);
     final prevBalance = prevObs == null ? 0 : prevObs['balance_cents'] as int;
@@ -680,6 +846,7 @@ class LedgerRepository {
       observationAsOf: obsAsOf,
       windowTxns: window,
       alertFloorCents: floor,
+      allowBoundaryShift: !manual,
     ));
 
     for (final id in outcome.confirmTxnIds) {
@@ -691,14 +858,20 @@ class LedgerRepository {
       db.shiftTxnOccurredAt(
           outcome.boundaryTxnId!, obsAsOf.add(const Duration(seconds: 1)));
     } else if (outcome.unattributedCents != 0) {
-      final key =
-          dedupeKey(accountId, outcome.unattributedCents, obsAsOf, 'unattributed');
+      // Each manual balance books its own adjustment; an hour bucket would
+      // merge two corrections of the same size made close together.
+      final key = manual
+          ? dedupeKeyExternal(accountId, 'balance:$obsId')
+          : dedupeKey(
+              accountId, outcome.unattributedCents, obsAsOf, 'unattributed');
       if (db.txnByDedupe(accountId, key) == null) {
         db.insertTxn(
           accountId: accountId,
           amountCents: outcome.unattributedCents,
           occurredAt: obsAsOf,
-          merchant: isFirstAnchor ? 'opening balance' : 'unattributed',
+          merchant: isFirstAnchor
+              ? AdjustmentKind.opening
+              : (manual ? AdjustmentKind.manual : AdjustmentKind.unexplained),
           category: 'unattributed',
           source: 'unattributed',
           status: 'confirmed',
@@ -706,13 +879,15 @@ class LedgerRepository {
         );
       }
     }
+    final booked =
+        outcome.resolution == 'boundary_shift' ? 0 : outcome.unattributedCents;
 
     // Only a recent anchor is a to-do. History that arrives in bulk (the first
     // sync after an install, or mail back-filled after a parser fix) is booked
     // and visible in the reconcile history, but a months-old drift is not
     // something to act on.
-    final actionable = DateTime.now().toUtc().difference(obsAsOf) <=
-        const Duration(days: 14);
+    final actionable = !manual &&
+        DateTime.now().toUtc().difference(obsAsOf) <= const Duration(days: 14);
     if (outcome.boundaryAmbiguous && actionable) {
       db.insertQueue(
         kind: 'boundary_ambiguous',
@@ -748,7 +923,8 @@ class LedgerRepository {
       windowEnd: obsAsOf,
       driftBaseline: db.recentDrift(accountId).reversed.toList(),
     );
-    if (result.changedSomething) _reconcileBuffer.add(result);
+    if (!manual && result.changedSomething) _reconcileBuffer.add(result);
+    return booked;
   }
 
   // ── Mapping ─────────────────────────────────────────────────────
@@ -771,6 +947,7 @@ class LedgerRepository {
       expectedAnchorDays: expectedAnchor,
       lastConfirmedAt: db.lastReconciledAt(id),
       lastObservationAt: lastObsAt,
+      lastObservationManual: lastObs?['source'] == 'manual',
     );
   }
 
