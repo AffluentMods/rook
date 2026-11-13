@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import 'package:rook/data/ledger_repository.dart';
 import 'package:rook/data/rook_database.dart';
 import 'package:rook/ingest/email_view.dart';
+import 'package:rook/ingest/push.dart';
 import 'package:rook/ingest/registry.dart';
 import 'package:rook/models/account.dart';
 import 'package:rook/models/transaction.dart';
@@ -328,6 +329,91 @@ void main() {
       final row = db.txnById(refund)!;
       expect(row['category'], 'income');
       expect(row['source'], 'manual');
+    });
+  });
+
+  group('notifications', () {
+    Map<String, dynamic> capture(String uuid, String text,
+            {String package = 'com.americanexpress.android.acctsvcs.us',
+            DateTime? postedAt}) =>
+        {
+          'uuid': uuid,
+          'package': package,
+          'title': 'Amex',
+          'text': text,
+          'postedAt': (postedAt ?? DateTime.now().subtract(
+                      const Duration(hours: 1)))
+                  .toUtc()
+                  .millisecondsSinceEpoch,
+          'capturedAt': DateTime.now().toUtc().millisecondsSinceEpoch,
+        };
+    const snapshot = 'Account Snapshot for your account ending in 55555. '
+        'Nov 13, 2026 Recent Charges: \$45.67. Outstanding Balance: \$12.34';
+
+    test('an amex snapshot sets the card balance, once', () {
+      ingest(_amexPurchase(
+          '55555', '20.00', DateTime.now().subtract(const Duration(days: 3))));
+      final id = db.accountIdByInstitutionLast4('amex', '55555')!;
+
+      expect(repo.ingestPush(capture('a', snapshot)), isTrue);
+      final account =
+          repo.accountsWithBalances().singleWhere((a) => a.id == id);
+      expect(account.currentBalanceCents, -1234);
+      expect(account.lastObservationManual, isFalse);
+      expect(repo.balanceHistory(id).first.source, 'push');
+
+      // The same notification read again (found in the shade on reconnect).
+      expect(repo.ingestPush(capture('a', snapshot)), isFalse);
+      expect(repo.balanceHistory(id), hasLength(1));
+    });
+
+    test('a notification no template knows is kept unread, then read later',
+        () {
+      repo.ingestPush(capture('b', 'Your statement is ready'));
+      repo.ingestPush(capture('c', 'hello', package: 'com.example.chat'));
+      expect(db.accountCountForInstitution('amex'), 0);
+      expect(openQueue('parse_failure'), 0);
+
+      // A snapshot that failed is queued, and read again after an update.
+      repo.ingestPush(capture('d', 'Account Snapshot for your account ending '
+          'in 55555. Nov 13, 2026 Recent Charges: \$45.67.'));
+      expect(openQueue('parse_failure'), 1);
+      repo.reparsePushes();
+      expect(db.metaValue('push_parser_signature'),
+          const PushRegistry().signature);
+    });
+  });
+
+  group('accounts', () {
+    test('an issuer\'s numberless account takes the first card number seen',
+        () {
+      // A payment confirmation prints no card number, then a weekly alert does.
+      ingest(EmailView(
+        fromAddress: 'citicards@info6.citi.com',
+        subject: 'Your payment confirmation',
+        text: 'We received the \$45.67 payment and credited the account.',
+        date: DateTime(2026, 9, 8, 9),
+      ));
+      expect(db.accountCountForInstitution('citi'), 1);
+      ingest(_citiWeekly(DateTime(2026, 9, 11), '62.39'));
+
+      expect(db.accountCountForInstitution('citi'), 1);
+      final row = db.accountRowById(citiAccount())!;
+      expect(row['display_name'], 'Citi ••4444');
+    });
+
+    test('merging folds one account into another', () {
+      ingest(_amexPurchase('55555', '12.00', DateTime(2026, 9, 14, 10)));
+      ingest(_amexPurchase('66666', '30.00', DateTime(2026, 9, 14, 11)));
+      final from = db.accountIdByInstitutionLast4('amex', '66666')!;
+      final into = db.accountIdByInstitutionLast4('amex', '55555')!;
+      db.setMetaValue('parser_signature', registry.signature);
+
+      expect(repo.mergeAccounts(from, into), 1);
+      expect(db.accountRowById(from), isNull);
+      expect(db.sumAmounts(into), -4200);
+      // Mail that failed for want of a card number gets another look.
+      expect(db.metaValue('parser_signature'), isNot(registry.signature));
     });
   });
 }

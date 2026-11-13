@@ -1516,6 +1516,48 @@ abstract class AppLocalizations {
   /// **'A transfer between your own accounts, so it is not counted as spending.'**
   String get txnTransferNote;
 
+  /// Account screen menu item that folds this account into another one, for two accounts that are one card.
+  ///
+  /// In en, this message translates to:
+  /// **'Merge into another account'**
+  String get accountMerge;
+
+  /// Title of the list of accounts to merge into.
+  ///
+  /// In en, this message translates to:
+  /// **'Merge {name} into'**
+  String accountMergePick(String name);
+
+  /// Shown when the bank has no other account to merge into.
+  ///
+  /// In en, this message translates to:
+  /// **'There is no other {bank} account to merge with.'**
+  String accountMergeNone(String bank);
+
+  /// Title of the dialog confirming a merge.
+  ///
+  /// In en, this message translates to:
+  /// **'Merge into {target}?'**
+  String accountMergeConfirmTitle(String target);
+
+  /// Body of the dialog confirming a merge.
+  ///
+  /// In en, this message translates to:
+  /// **'Use this when both are the same card. Every transaction and balance of {source} moves to {target}, and {source} is removed. This can\'t be undone.'**
+  String accountMergeConfirmBody(String source, String target);
+
+  /// Button that carries out a merge.
+  ///
+  /// In en, this message translates to:
+  /// **'Merge accounts'**
+  String get accountMergeAction;
+
+  /// Snackbar after two accounts are merged.
+  ///
+  /// In en, this message translates to:
+  /// **'Merged into {target}'**
+  String accountMerged(String target);
+
   /// Queue card button that opens the account the item is about.
   ///
   /// In en, this message translates to:

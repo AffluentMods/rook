@@ -45,6 +45,7 @@ class SyncService {
     // Before fetching, so back-filled history lands ahead of newly arrived mail.
     try {
       repo.reparseArchived(ParserRegistry(), _decodeArchived);
+      repo.reparsePushes();
     } catch (e) {
       error = e.toString();
     }
@@ -70,6 +71,8 @@ class SyncService {
   }
 
   Future<int> _drainNative() async {
+    // Notifications still in the shade first, then everything buffered.
+    await capture.captureActive();
     final captures = await capture.drainCaptures();
     final captureIds = <int>[];
     for (final c in captures) {

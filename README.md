@@ -108,7 +108,12 @@ signature.
    read, so Rook never touches your other email.
 3. **Notification capture** (optional, for real time): tap **Open capture
    settings** and grant notification access so the push layer runs even when the
-   app is closed.
+   app is closed. Rook reads notifications only from the issuer apps it knows
+   (American Express, Capital One, Citi, Synchrony and Sound Credit Union) and
+   ignores every other app's unread. Today it reads the Amex account snapshot,
+   which states the card's balance; the others are kept so a parser can read
+   them later. A notification still in the shade when access is granted counts
+   too.
 
 Pull to refresh, or wait for the periodic background sync. The first sync pulls
 roughly the last five months of issuer mail and rebuilds the ledger from it, so
@@ -134,6 +139,11 @@ Edits follow the same rules as everything else. A balance you enter is a new
 balance, not an overwrite: the difference is booked as an adjustment, so the
 ledger still adds up. A corrected or removed transaction is voided rather than
 deleted, so it stays in the ledger and its alert cannot bring it back.
+
+Two accounts that are really one card (one made from a message that printed no
+card number, one from a message that did) can be merged from the account's
+menu. Messages that could not be placed while there were two get read again on
+the next sync.
 
 ## Adding an issuer
 

@@ -13,6 +13,7 @@ import '../core/txn_view.dart';
 import '../ingest/email_view.dart';
 import '../ingest/parser.dart';
 import '../ingest/parsers/amazon_enrichment.dart';
+import '../ingest/push.dart';
 import '../ingest/registry.dart';
 import '../models/account.dart';
 import '../models/balance_entry.dart';
@@ -281,6 +282,21 @@ class LedgerRepository {
 
   /// Undoes [removeTransaction], putting back the status it had.
   void restoreTransaction(int id, String status) => db.setTxnStatus(id, status);
+
+  /// Folds account [fromId] into [intoId], for two accounts that are one card
+  /// (typically one made from a message that printed no card number and one
+  /// from a message that did). Transactions, balances and review items move
+  /// over, the target takes the card number if it had none, and the emptied
+  /// account is removed. Messages that failed because the issuer had two
+  /// accounts to choose between get another look on the next sync. Returns how
+  /// many transactions moved.
+  int mergeAccounts(int fromId, int intoId) {
+    if (fromId == intoId) return 0;
+    final moved = db.mergeAccountInto(fromId, intoId);
+    db.setMetaValue('parser_signature', '');
+    db.setMetaValue('push_parser_signature', '');
+    return moved;
+  }
 
   var _manualSeq = 0;
 
@@ -623,9 +639,12 @@ class LedgerRepository {
     }
   }
 
-  /// Archives a push capture. Push template parsing is a stub, so the capture
-  /// is stored and marked parsed with nothing extracted yet.
-  bool ingestPush(Map<String, dynamic> capture) {
+  /// Archives a captured notification and reads it. One a parser knows (an
+  /// Amex account snapshot states the balance) feeds the ledger like an email
+  /// would; one no parser knows is kept unread, so a parser added later can
+  /// read it. Returns true if the capture was new.
+  bool ingestPush(Map<String, dynamic> capture,
+      {PushRegistry registry = const PushRegistry()}) {
     final uuid = (capture['uuid'] ?? '').toString();
     if (uuid.isEmpty) return false;
     final payloadJson = jsonEncode(capture);
@@ -634,16 +653,73 @@ class LedgerRepository {
     final received = capturedAt is int
         ? DateTime.fromMillisecondsSinceEpoch(capturedAt, isUtc: true)
         : DateTime.now().toUtc();
+    final view = PushView.fromCapture(capture);
+    final package = capture['package'];
     final rawId = db.insertRaw(
       source: 'push',
+      fromAddress: package is String ? package : null,
       externalId: uuid,
       bodySha256: sha256.convert(bytes).toString(),
       payload: bytes,
+      bodyText: view == null ? null : [?view.title, view.text].join('\n'),
       receivedAt: received,
     );
     if (rawId == null) return false;
-    db.markRawParsed(rawId, parserName: 'push', ok: true);
+    _parsePush(rawId, view, registry);
     return true;
+  }
+
+  void _parsePush(int rawId, PushView? push, PushRegistry registry) {
+    final parser = push == null ? null : registry.route(push);
+    if (push == null || parser == null) {
+      db.markRawParsed(rawId, parserName: 'no_route', ok: true);
+      return;
+    }
+    final name = '${parser.institution}_push';
+    try {
+      final result = parser.parse(push);
+      _applyParseResult(result,
+          institution: parser.institution,
+          source: 'push',
+          rawMessageId: rawId,
+          observedAt: push.postedAt);
+      db.markRawParsed(rawId,
+          parserName: name, parserVersion: parser.version, ok: true);
+      db.resolveOpenQueueRef('parse_failure', rawId);
+    } on ParseError catch (e) {
+      db.markRawParsed(rawId, parserName: name, ok: false, error: e.message);
+      if (!db.hasOpenQueueRef('parse_failure', rawId)) {
+        final subject =
+            '${institutionDisplayName(parser.institution)} notification';
+        db.insertQueue(
+          kind: 'parse_failure',
+          refTable: 'raw_messages',
+          refId: rawId,
+          summary: 'Could not parse: $subject',
+          payload: jsonEncode(
+              {'subject': subject, 'reason': e.message, 'raw_message_id': rawId}),
+        );
+      }
+    }
+  }
+
+  /// Reads captured notifications again when the notification parsers
+  /// changed: one kept unread, or one that failed, gets another look. Runs
+  /// once per parser signature, like [reparseArchived] for mail.
+  void reparsePushes({PushRegistry registry = const PushRegistry()}) {
+    if (db.metaValue('push_parser_signature') == registry.signature) return;
+    for (final id in db.pushReparseCandidateIds()) {
+      try {
+        final payload = db.rawPayload(id);
+        if (payload == null) continue;
+        final capture = jsonDecode(utf8.decode(payload));
+        if (capture is! Map<String, dynamic>) continue;
+        _parsePush(id, PushView.fromCapture(capture), registry);
+      } catch (_) {
+        // One unreadable capture must not stop the rest.
+      }
+    }
+    db.setMetaValue('push_parser_signature', registry.signature);
   }
 
   /// Records a capture-gap marker uploaded by the native layer.
@@ -678,6 +754,18 @@ class LedgerRepository {
         ? db.accountIdByInstitutionLast4(institution, last4)
         : db.accountIdByInstitution(institution);
     if (existing != null) return existing;
+    if (last4 != null) {
+      // An issuer's only account, made from a message that printed no card
+      // number, is this card: it takes the number, rather than a second
+      // account being made for the same card.
+      final sole = db.soleNumberlessAccount(institution);
+      if (sole != null) {
+        db.adoptLast4(sole, last4,
+            defaultName: institutionDisplayName(institution),
+            numberedName: '${institutionDisplayName(institution)} ••$last4');
+        return sole;
+      }
+    }
     final slug = last4 != null ? '${institution}_$last4' : institution;
     final name = last4 != null
         ? '${institutionDisplayName(institution)} ••$last4'

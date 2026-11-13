@@ -12,6 +12,7 @@ import '../theme/app_theme.dart';
 import '../util/money.dart';
 import '../widgets/account_status.dart';
 import '../widgets/error_view.dart';
+import '../widgets/merge_account.dart';
 import '../widgets/money_text.dart';
 import '../widgets/rename_account.dart';
 import '../widgets/section_label.dart';
@@ -24,6 +25,8 @@ import '../widgets/update_balance_sheet.dart';
 /// How many recent transactions the account screen lists before handing off
 /// to the full list.
 const _recentLimit = 15;
+
+enum _AccountAction { rename, merge }
 
 /// One account up close: its balance and how sure Rook is of it, the way to
 /// set that balance by hand, its recent transactions, and every balance it
@@ -74,10 +77,23 @@ class _AccountView extends ConsumerWidget {
       appBar: AppBar(
         title: Text(account.displayName, overflow: TextOverflow.ellipsis),
         actions: [
-          IconButton(
-            tooltip: l10n.accountRename,
-            icon: const Icon(Icons.edit_outlined),
-            onPressed: () => renameAccount(context, ref, account),
+          PopupMenuButton<_AccountAction>(
+            color: context.rook.ink2,
+            onSelected: (action) {
+              switch (action) {
+                case _AccountAction.rename:
+                  renameAccount(context, ref, account);
+                case _AccountAction.merge:
+                  mergeAccount(context, ref, account);
+              }
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(
+                  value: _AccountAction.rename,
+                  child: Text(l10n.accountRename)),
+              PopupMenuItem(
+                  value: _AccountAction.merge, child: Text(l10n.accountMerge)),
+            ],
           ),
         ],
       ),

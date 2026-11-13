@@ -2,6 +2,7 @@ package labs.affluent.rook.capture
 
 import android.app.Notification
 import android.content.ComponentName
+import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -21,6 +22,12 @@ import java.util.UUID
  * and it never routes captures through Dart, because that would lose every
  * notification that arrives while the app is not running, which is nearly all
  * of them.
+ *
+ * Besides each notification as it is posted, it reads whatever is still in the
+ * shade when it connects and whenever the app asks, so a notification that
+ * arrived before its app was tracked, or while the listener was unbound, is
+ * not lost. A capture's id comes from the notification itself, so reading the
+ * same one twice stores it once.
  */
 class NotificationCaptureService : NotificationListenerService() {
 
@@ -35,21 +42,7 @@ class NotificationCaptureService : NotificationListenerService() {
             Log.i(DISCOVERY_TAG, "package=$pkg title=$title")
         }
 
-        val tracked = PackageConfig.trackedPackages(ctx)
-        if (!tracked.contains(pkg)) return
-
-        val extras = sbn.notification?.extras ?: return
-        val entity = CaptureEntity(
-            uuid = UUID.randomUUID().toString(),
-            packageName = pkg,
-            title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
-            text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
-            bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
-            subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
-            postedAt = sbn.postTime,
-            capturedAt = System.currentTimeMillis(),
-        )
-
+        val entity = captureOf(ctx, sbn) ?: return
         // Buffer only. Dart drains this into the on-device store on its next
         // run; nothing is uploaded from here.
         scope.launch {
@@ -57,7 +50,27 @@ class NotificationCaptureService : NotificationListenerService() {
         }
     }
 
+    /** Stores the tracked notifications still in the shade. Returns how many. */
+    suspend fun captureActive(): Int {
+        val ctx = applicationContext
+        val active = try {
+            activeNotifications ?: return 0
+        } catch (_: SecurityException) {
+            return 0 // not connected after all
+        } catch (_: RuntimeException) {
+            return 0
+        }
+        val dao = CaptureDatabase.get(ctx).captureDao()
+        var stored = 0
+        for (sbn in active) {
+            val entity = captureOf(ctx, sbn) ?: continue
+            if (dao.insert(entity) != -1L) stored++
+        }
+        return stored
+    }
+
     override fun onListenerConnected() {
+        connected = this
         val ctx = applicationContext
         val now = System.currentTimeMillis()
         scope.launch {
@@ -76,10 +89,12 @@ class NotificationCaptureService : NotificationListenerService() {
                 )
                 PackageConfig.markInstallBackfillDone(ctx)
             }
+            captureActive()
         }
     }
 
     override fun onListenerDisconnected() {
+        if (connected === this) connected = null
         val ctx = applicationContext
         val now = System.currentTimeMillis()
         scope.launch {
@@ -101,5 +116,38 @@ class NotificationCaptureService : NotificationListenerService() {
 
     companion object {
         private const val DISCOVERY_TAG = "RookDiscovery"
+
+        @Volatile
+        private var connected: NotificationCaptureService? = null
+
+        /**
+         * Reads the shade now, for the app to call before it drains. Returns
+         * how many notifications were stored, or null when the listener is
+         * not connected (access not granted, or not bound yet).
+         */
+        suspend fun captureActiveNow(): Int? = connected?.captureActive()
+
+        /**
+         * The capture row for [sbn], or null when its app is not tracked. The
+         * id is derived from the notification's key and post time, so the same
+         * notification read twice (posted, then found again in the shade) is
+         * one row; an update that reposts it is a new one.
+         */
+        private fun captureOf(ctx: Context, sbn: StatusBarNotification): CaptureEntity? {
+            val pkg = sbn.packageName ?: return null
+            if (!PackageConfig.trackedPackages(ctx).contains(pkg)) return null
+            val extras = sbn.notification?.extras ?: return null
+            return CaptureEntity(
+                uuid = UUID.nameUUIDFromBytes("${sbn.key}|${sbn.postTime}".toByteArray())
+                    .toString(),
+                packageName = pkg,
+                title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+                text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+                bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+                subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
+                postedAt = sbn.postTime,
+                capturedAt = System.currentTimeMillis(),
+            )
+        }
     }
 }

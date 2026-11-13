@@ -274,6 +274,58 @@ class RookDatabase {
       'SELECT COUNT(*) AS c FROM accounts WHERE institution = ?',
       [institution]).first['c'] as int;
 
+  /// The institution's account when it has exactly one and that one has no
+  /// card number yet.
+  int? soleNumberlessAccount(String institution) {
+    final r = _db.select(
+        'SELECT id, last4 FROM accounts WHERE institution = ?', [institution]);
+    if (r.length != 1) return null;
+    final last4 = r.first['last4'] as String?;
+    return (last4 == null || last4.isEmpty) ? r.first['id'] as int : null;
+  }
+
+  /// Gives a numberless account its card number. A name still at its default
+  /// (the bare institution name) gains the number too; a name the person chose
+  /// is kept.
+  void adoptLast4(int accountId, String last4,
+      {required String defaultName, required String numberedName}) {
+    _db.execute(
+      'UPDATE accounts SET last4 = ?, '
+      'display_name = CASE WHEN display_name = ? THEN ? ELSE display_name END '
+      'WHERE id = ?',
+      [last4, defaultName, numberedName, accountId],
+    );
+  }
+
+  /// Moves everything of account [fromId] onto [intoId] and deletes it, all or
+  /// nothing. The target keeps its card number, or takes the other's if it had
+  /// none. Dedupe keys hash in the account they were made for, so moved rows
+  /// cannot collide with the target's. Returns how many transactions moved.
+  int mergeAccountInto(int fromId, int intoId) {
+    _db.execute('BEGIN');
+    try {
+      _db.execute('UPDATE transactions SET account_id = ? WHERE account_id = ?',
+          [intoId, fromId]);
+      final moved = _db.updatedRows;
+      _db.execute(
+          'UPDATE balance_observations SET account_id = ? WHERE account_id = ?',
+          [intoId, fromId]);
+      _db.execute('UPDATE queue_items SET account_id = ? WHERE account_id = ?',
+          [intoId, fromId]);
+      _db.execute(
+        'UPDATE accounts SET last4 = (SELECT last4 FROM accounts WHERE id = ?) '
+        "WHERE id = ? AND (last4 IS NULL OR last4 = '')",
+        [fromId, intoId],
+      );
+      _db.execute('DELETE FROM accounts WHERE id = ?', [fromId]);
+      _db.execute('COMMIT');
+      return moved;
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
   /// Creates an account discovered from an email. Defaults to a weekly anchor,
   /// which the account detail screen can change.
   int createAccount({
@@ -409,6 +461,18 @@ class RookDatabase {
             "SELECT id FROM raw_messages WHERE source = 'gmail' "
             "AND (parse_ok IS NULL OR parse_ok = 0 OR parser_name IS NULL "
             "OR parser_name = 'no_route') "
+            'ORDER BY received_at ASC, id ASC'))
+          r['id'] as int,
+      ];
+
+  /// Captured notifications worth reading again after the notification parsers
+  /// change: kept unread (no parser, or captured before parsing existed), or
+  /// failed.
+  List<int> pushReparseCandidateIds() => [
+        for (final r in _db.select(
+            "SELECT id FROM raw_messages WHERE source = 'push' "
+            "AND (parse_ok IS NULL OR parse_ok = 0 OR parser_name IS NULL "
+            "OR parser_name IN ('push', 'no_route')) "
             'ORDER BY received_at ASC, id ASC'))
           r['id'] as int,
       ];

@@ -579,6 +579,36 @@
   "txnTransferNote": "A transfer between your own accounts, so it is not counted as spending.",
   "@txnTransferNote": { "description": "Explains a transfer on its detail sheet." },
 
+  "accountMerge": "Merge into another account",
+  "@accountMerge": { "description": "Account screen menu item that folds this account into another one, for two accounts that are one card." },
+  "accountMergePick": "Merge {name} into",
+  "@accountMergePick": {
+    "description": "Title of the list of accounts to merge into.",
+    "placeholders": { "name": { "type": "String" } }
+  },
+  "accountMergeNone": "There is no other {bank} account to merge with.",
+  "@accountMergeNone": {
+    "description": "Shown when the bank has no other account to merge into.",
+    "placeholders": { "bank": { "type": "String" } }
+  },
+  "accountMergeConfirmTitle": "Merge into {target}?",
+  "@accountMergeConfirmTitle": {
+    "description": "Title of the dialog confirming a merge.",
+    "placeholders": { "target": { "type": "String" } }
+  },
+  "accountMergeConfirmBody": "Use this when both are the same card. Every transaction and balance of {source} moves to {target}, and {source} is removed. This can't be undone.",
+  "@accountMergeConfirmBody": {
+    "description": "Body of the dialog confirming a merge.",
+    "placeholders": { "source": { "type": "String" }, "target": { "type": "String" } }
+  },
+  "accountMergeAction": "Merge accounts",
+  "@accountMergeAction": { "description": "Button that carries out a merge." },
+  "accountMerged": "Merged into {target}",
+  "@accountMerged": {
+    "description": "Snackbar after two accounts are merged.",
+    "placeholders": { "target": { "type": "String" } }
+  },
+
   "queueOpenAccount": "Open account",
   "@queueOpenAccount": { "description": "Queue card button that opens the account the item is about." },
   "queueBodyUnattributed": "A large difference was booked as unexplained. Check the balance and recent transactions.",

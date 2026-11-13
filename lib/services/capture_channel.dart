@@ -53,6 +53,20 @@ class CaptureChannel {
     }
   }
 
+  /// Asks the listener to store the tracked notifications still in the shade,
+  /// so one that arrived before its app was tracked, or while the listener was
+  /// unbound, is not missed. Returns how many it stored, or null when the
+  /// listener is not connected.
+  Future<int?> captureActive() async {
+    try {
+      return await _channel.invokeMethod<int>('captureActive');
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   Future<int> pendingCount() async {
     try {
       return await _channel.invokeMethod<int>('pendingCount') ?? 0;

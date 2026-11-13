@@ -887,6 +887,37 @@ class AppLocalizationsEn extends AppLocalizations {
       'A transfer between your own accounts, so it is not counted as spending.';
 
   @override
+  String get accountMerge => 'Merge into another account';
+
+  @override
+  String accountMergePick(String name) {
+    return 'Merge $name into';
+  }
+
+  @override
+  String accountMergeNone(String bank) {
+    return 'There is no other $bank account to merge with.';
+  }
+
+  @override
+  String accountMergeConfirmTitle(String target) {
+    return 'Merge into $target?';
+  }
+
+  @override
+  String accountMergeConfirmBody(String source, String target) {
+    return 'Use this when both are the same card. Every transaction and balance of $source moves to $target, and $source is removed. This can\'t be undone.';
+  }
+
+  @override
+  String get accountMergeAction => 'Merge accounts';
+
+  @override
+  String accountMerged(String target) {
+    return 'Merged into $target';
+  }
+
+  @override
   String get queueOpenAccount => 'Open account';
 
   @override

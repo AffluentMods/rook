@@ -43,6 +43,14 @@ class CapturePlugin(private val context: Context) : MethodChannel.MethodCallHand
                 result.success(null)
             }
             "isDiscoveryEnabled" -> result.success(PackageConfig.isDiscoveryMode(context))
+            "captureActive" -> scope.launch {
+                // Null when the listener is not connected; the drain that
+                // follows still runs.
+                val stored = withContext(Dispatchers.IO) {
+                    NotificationCaptureService.captureActiveNow()
+                }
+                result.success(stored)
+            }
             "pendingCount" -> scope.launch {
                 val count = withContext(Dispatchers.IO) {
                     CaptureDatabase.get(context).captureDao().pendingCount()

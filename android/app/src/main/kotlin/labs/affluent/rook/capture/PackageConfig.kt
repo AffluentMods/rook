@@ -25,8 +25,22 @@ object PackageConfig {
         prefs(context).edit().putBoolean(KEY_DISCOVERY, enabled).apply()
     }
 
+    /**
+     * The issuer apps whose notifications are captured out of the box. Every
+     * other app's notifications are ignored unread. Keep in step with the
+     * package table in lib/ingest/push.dart, which says which issuer each is.
+     */
+    private val DEFAULT_TRACKED = setOf(
+        "com.americanexpress.android.acctsvcs.us", // American Express (US)
+        "com.konylabs.capitalone", // Capital One
+        "com.citi.citimobile", // Citi
+        "com.syf.mysynchrony", // Synchrony
+        "com.digitalinsight.cma.fiid01655", // Sound Credit Union
+    )
+
+    /** The default issuer apps, plus any added for this install. */
     fun trackedPackages(context: Context): Set<String> =
-        prefs(context).getStringSet(KEY_TRACKED, emptySet()) ?: emptySet()
+        DEFAULT_TRACKED + (prefs(context).getStringSet(KEY_TRACKED, emptySet()) ?: emptySet())
 
     fun setTrackedPackages(context: Context, packages: Set<String>) {
         prefs(context).edit().putStringSet(KEY_TRACKED, packages).apply()
