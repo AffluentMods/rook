@@ -5,12 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../l10n/app_localizations.dart';
 import '../models/account.dart';
 import '../models/queue_item.dart';
+import '../models/transaction.dart';
 import '../router.dart';
 import '../state/providers.dart';
 import '../theme/app_theme.dart';
 import '../util/relative_time.dart';
 import '../widgets/empty_view.dart';
 import '../widgets/error_view.dart';
+import '../widgets/record_payment_sheet.dart';
 import '../widgets/scroll_fill.dart';
 import '../widgets/status_rule.dart';
 
@@ -150,6 +152,21 @@ class _QueueCardState extends ConsumerState<_QueueCard> {
     }
   }
 
+  /// Records the account's latest unexplained difference as the payment it
+  /// most likely was, so the paying account's balance moves too.
+  Future<void> _explain(int accountId) async {
+    final repo = await ref.read(repositoryProvider.future);
+    LedgerTransaction? adjustment;
+    for (final t in repo.transactions(accountId: accountId)) {
+      if (canExplainAsPayment(t)) {
+        adjustment = t;
+        break;
+      }
+    }
+    if (adjustment == null || !mounted) return;
+    await showRecordPaymentSheet(context, ref, adjustment);
+  }
+
   /// Opens the archived text of a message that failed to parse, so the format
   /// can be read and a parser written or fixed against it.
   Future<void> _viewEmail() async {
@@ -215,17 +232,26 @@ class _QueueCardState extends ConsumerState<_QueueCard> {
                   color: account != null ? c.text2 : c.bone,
                   height: 1.4)),
           const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          // Full width, so a second line of buttons also sits at the right.
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 4,
+            runSpacing: 4,
             children: [
               if (item.kind == QueueKind.parseFailure)
                 TextButton(
                     onPressed: _viewEmail, child: Text(l10n.queueViewEmail)),
+              if (item.kind == QueueKind.unattributed && account != null)
+                TextButton(
+                    onPressed: () => _explain(account!.id),
+                    child: Text(l10n.queueExplainPayment)),
               if (account != null)
                 TextButton(
                     onPressed: () => openAccount(context, account!.id),
                     child: Text(l10n.queueOpenAccount)),
-              const SizedBox(width: 8),
               OutlinedButton(
                 onPressed: _resolving ? null : _resolve,
                 child: _resolving
@@ -236,6 +262,7 @@ class _QueueCardState extends ConsumerState<_QueueCard> {
                     : Text(l10n.queueResolve),
               ),
             ],
+            ),
           ),
         ],
       ),

@@ -283,6 +283,101 @@ class LedgerRepository {
   /// Undoes [removeTransaction], putting back the status it had.
   void restoreTransaction(int id, String status) => db.setTxnStatus(id, status);
 
+  /// Explains a reconcile adjustment, in whole or in part, as money moved
+  /// between two of the person's accounts. Most often it is a card payment
+  /// from a bank account that no alert reported: the card's balance email
+  /// shows less owed than expected, so the card books an unexplained
+  /// difference, while the bank still counts the money as there.
+  ///
+  /// On the adjustment's account, [amountCents] of it becomes a transfer and
+  /// any rest stays an adjustment, on the same date, so that balance does not
+  /// move. The other account gets the matching leg. An unexplained adjustment
+  /// there of exactly the opposite amount within a week is taken as that leg,
+  /// since that balance already saw the money go. Otherwise a new transfer is
+  /// recorded on the adjustment's date, which moves the other balance when
+  /// the date is after that account's latest balance. The two legs are one
+  /// transfer, never spending, and the review item the difference raised is
+  /// answered. Returns the other leg's id.
+  int explainAdjustmentAsTransfer(int adjustmentId,
+      {required int otherAccountId, required int amountCents}) {
+    final r = db.txnById(adjustmentId);
+    if (r == null) throw ArgumentError('no transaction $adjustmentId');
+    final total = r['amount_cents'] as int;
+    final magnitude = amountCents.abs();
+    if (total == 0 || magnitude == 0) {
+      throw ArgumentError('nothing to explain');
+    }
+    final accountId = r['account_id'] as int;
+    final here = db.accountRowById(accountId);
+    final other = db.accountRowById(otherAccountId);
+    if (here == null || other == null || accountId == otherAccountId) {
+      throw ArgumentError('two different accounts are needed');
+    }
+    final when = _dt(r['occurred_at']);
+    // The leg on this account keeps the adjustment's direction: money in to
+    // a card that was paid, money out of a bank that paid.
+    final leg = total > 0 ? magnitude : -magnitude;
+
+    db.setTxnStatus(adjustmentId, 'voided');
+    final hereLeg = _insertTransferLeg(accountId, leg, when,
+        counterpart: other['display_name'] as String,
+        status: 'confirmed',
+        replacesId: adjustmentId);
+    final rest = total - leg;
+    if (rest != 0) {
+      db.insertTxn(
+        accountId: accountId,
+        amountCents: rest,
+        occurredAt: when,
+        merchant: r['merchant'] as String?,
+        category: 'unattributed',
+        source: 'unattributed',
+        status: 'confirmed',
+        dedupeKey: _manualKey(accountId),
+        replacesId: adjustmentId,
+      );
+    }
+
+    final match = db.unexplainedAdjustmentNear(
+        otherAccountId, -leg, when, const Duration(days: 7));
+    final int otherLeg;
+    if (match != null) {
+      final matchId = match['id'] as int;
+      db.setTxnStatus(matchId, 'voided');
+      otherLeg = _insertTransferLeg(otherAccountId, -leg, _dt(match['occurred_at']),
+          counterpart: here['display_name'] as String,
+          status: 'confirmed',
+          replacesId: matchId);
+    } else {
+      otherLeg = _insertTransferLeg(otherAccountId, -leg, when,
+          counterpart: here['display_name'] as String, status: 'provisional');
+    }
+    final group = db.createTransferGroup(1.0, false);
+    db.assignTransferGroup(hereLeg, group);
+    db.assignTransferGroup(otherLeg, group);
+    db.resolveOpenQueueForAccount('unattributed', accountId);
+    return otherLeg;
+  }
+
+  /// One leg of a transfer the person recorded, named for the other account.
+  int _insertTransferLeg(int accountId, int amountCents, DateTime when,
+          {required String counterpart,
+          required String status,
+          int? replacesId}) =>
+      db.insertTxn(
+        accountId: accountId,
+        amountCents: amountCents,
+        occurredAt: when,
+        merchant: counterpart,
+        category: Category.transfer.slug,
+        categorySource: CategorySource.user.slug,
+        source: 'manual',
+        status: status,
+        dedupeKey: _manualKey(accountId),
+        isTransfer: true,
+        replacesId: replacesId,
+      );
+
   /// Folds account [fromId] into [intoId], for two accounts that are one card
   /// (typically one made from a message that printed no card number and one
   /// from a message that did). Transactions, balances and review items move

@@ -757,6 +757,28 @@ class RookDatabase {
       "SELECT * FROM transactions WHERE account_id = ? AND status != 'voided' AND occurred_at > ? AND occurred_at <= ?",
       [accountId, _ms(start), _ms(end)]);
 
+  /// A reconcile adjustment on an account of exactly [amountCents], within
+  /// [window] of [around], closest first. The opening balance is never one: it
+  /// stands for history before tracking, not a movement.
+  Row? unexplainedAdjustmentNear(
+      int accountId, int amountCents, DateTime around, Duration window) {
+    final r = _db.select(
+      "SELECT * FROM transactions WHERE account_id = ? AND amount_cents = ? "
+      "AND source = 'unattributed' AND status != 'voided' AND is_transfer = 0 "
+      "AND (merchant IS NULL OR merchant != 'opening balance') "
+      'AND occurred_at >= ? AND occurred_at <= ? '
+      'ORDER BY ABS(occurred_at - ?) ASC LIMIT 1',
+      [
+        accountId,
+        amountCents,
+        _ms(around.subtract(window)),
+        _ms(around.add(window)),
+        _ms(around),
+      ],
+    );
+    return r.isEmpty ? null : r.first;
+  }
+
   ResultSet transferPool(DateTime around, Duration window) => _db.select(
         "SELECT * FROM transactions WHERE transfer_group_id IS NULL AND is_transfer = 0 AND status != 'voided' AND occurred_at >= ? AND occurred_at <= ?",
         [_ms(around.subtract(window)), _ms(around.add(window))],
@@ -924,6 +946,15 @@ class RookDatabase {
         'SELECT 1 FROM queue_items WHERE kind = ? AND account_id = ? AND resolved_at IS NULL LIMIT 1',
         [kind, accountId]);
     return r.isNotEmpty;
+  }
+
+  /// Resolves an account's open items of [kind], once the person has answered
+  /// what raised them.
+  void resolveOpenQueueForAccount(String kind, int accountId) {
+    _db.execute(
+      'UPDATE queue_items SET resolved_at = ? WHERE kind = ? AND account_id = ? AND resolved_at IS NULL',
+      [_nowMs(), kind, accountId],
+    );
   }
 
   void resolveQueue(int id) {

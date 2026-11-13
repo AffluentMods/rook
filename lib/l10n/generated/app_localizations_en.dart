@@ -918,6 +918,31 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get txnExplainPayment => 'It was a payment or transfer';
+
+  @override
+  String get paymentSheetTitle => 'Record a payment';
+
+  @override
+  String get paymentSheetFrom => 'Paid from';
+
+  @override
+  String get paymentSheetTo => 'Paid to';
+
+  @override
+  String get paymentSheetNote =>
+      'Turns this difference into a payment between your accounts. The other account gets the matching side, so its balance changes too.';
+
+  @override
+  String get paymentSheetSave => 'Record payment';
+
+  @override
+  String get paymentRecorded => 'Payment recorded';
+
+  @override
+  String get queueExplainPayment => 'It was a payment';
+
+  @override
   String get queueOpenAccount => 'Open account';
 
   @override

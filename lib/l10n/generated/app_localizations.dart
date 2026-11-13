@@ -1558,6 +1558,54 @@ abstract class AppLocalizations {
   /// **'Merged into {target}'**
   String accountMerged(String target);
 
+  /// Button on an unexplained difference that records it as money moved between two of the person's accounts, such as paying a card from a bank account.
+  ///
+  /// In en, this message translates to:
+  /// **'It was a payment or transfer'**
+  String get txnExplainPayment;
+
+  /// Title of the sheet that records an unexplained difference as a payment between accounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Record a payment'**
+  String get paymentSheetTitle;
+
+  /// Field for the account the money came from, when this account received it (a card that was paid).
+  ///
+  /// In en, this message translates to:
+  /// **'Paid from'**
+  String get paymentSheetFrom;
+
+  /// Field for the account the money went to, when this account paid it (a bank account that paid a card).
+  ///
+  /// In en, this message translates to:
+  /// **'Paid to'**
+  String get paymentSheetTo;
+
+  /// Explains what recording a payment does.
+  ///
+  /// In en, this message translates to:
+  /// **'Turns this difference into a payment between your accounts. The other account gets the matching side, so its balance changes too.'**
+  String get paymentSheetNote;
+
+  /// Button that records the payment.
+  ///
+  /// In en, this message translates to:
+  /// **'Record payment'**
+  String get paymentSheetSave;
+
+  /// Snackbar after a payment between accounts is recorded.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment recorded'**
+  String get paymentRecorded;
+
+  /// Queue card button on an unexplained difference that records it as a payment between the person's accounts.
+  ///
+  /// In en, this message translates to:
+  /// **'It was a payment'**
+  String get queueExplainPayment;
+
   /// Queue card button that opens the account the item is about.
   ///
   /// In en, this message translates to:

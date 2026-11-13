@@ -140,6 +140,12 @@ balance, not an overwrite: the difference is booked as an adjustment, so the
 ledger still adds up. A corrected or removed transaction is voided rather than
 deleted, so it stays in the ledger and its alert cannot bring it back.
 
+A card paid from a bank account often reaches Rook only as the card's next
+balance: less owed than expected, booked as an unexplained difference, while
+the bank still counts the money. Tap that difference (or its review item) and
+choose "It was a payment": the difference becomes a payment, and the bank
+account gets the matching side, so its balance goes down too.
+
 Two accounts that are really one card (one made from a message that printed no
 card number, one from a message that did) can be merged from the account's
 menu. Messages that could not be placed while there were two get read again on

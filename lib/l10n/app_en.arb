@@ -609,6 +609,23 @@
     "placeholders": { "target": { "type": "String" } }
   },
 
+  "txnExplainPayment": "It was a payment or transfer",
+  "@txnExplainPayment": { "description": "Button on an unexplained difference that records it as money moved between two of the person's accounts, such as paying a card from a bank account." },
+  "paymentSheetTitle": "Record a payment",
+  "@paymentSheetTitle": { "description": "Title of the sheet that records an unexplained difference as a payment between accounts." },
+  "paymentSheetFrom": "Paid from",
+  "@paymentSheetFrom": { "description": "Field for the account the money came from, when this account received it (a card that was paid)." },
+  "paymentSheetTo": "Paid to",
+  "@paymentSheetTo": { "description": "Field for the account the money went to, when this account paid it (a bank account that paid a card)." },
+  "paymentSheetNote": "Turns this difference into a payment between your accounts. The other account gets the matching side, so its balance changes too.",
+  "@paymentSheetNote": { "description": "Explains what recording a payment does." },
+  "paymentSheetSave": "Record payment",
+  "@paymentSheetSave": { "description": "Button that records the payment." },
+  "paymentRecorded": "Payment recorded",
+  "@paymentRecorded": { "description": "Snackbar after a payment between accounts is recorded." },
+  "queueExplainPayment": "It was a payment",
+  "@queueExplainPayment": { "description": "Queue card button on an unexplained difference that records it as a payment between the person's accounts." },
+
   "queueOpenAccount": "Open account",
   "@queueOpenAccount": { "description": "Queue card button that opens the account the item is about." },
   "queueBodyUnattributed": "A large difference was booked as unexplained. Check the balance and recent transactions.",

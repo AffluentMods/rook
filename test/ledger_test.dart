@@ -384,6 +384,90 @@ void main() {
     });
   });
 
+  group('card payments', () {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    DateTime daysAgo(int d) => today.subtract(Duration(days: d));
+    int balance(int id) => repo
+        .accountsWithBalances()
+        .singleWhere((a) => a.id == id)
+        .currentBalanceCents;
+    LedgerTransaction unexplained(int accountId) => repo
+        .transactions(accountId: accountId)
+        .singleWhere((t) => t.merchant == AdjustmentKind.unexplained);
+
+    late int bank;
+    late int card;
+    setUp(() {
+      bank = db.createAccount(
+          slug: 'sound_cu_0001',
+          displayName: 'Checking',
+          institution: 'sound_cu',
+          accountType: 'depository',
+          last4: '0001');
+      card = db.createAccount(
+          slug: 'citi_4444',
+          displayName: 'Citi ••4444',
+          institution: 'citi',
+          accountType: 'credit',
+          last4: '4444');
+      repo.setBalance(bank, 100000, asOf: daysAgo(10));
+      repo.setBalance(card, 50000, asOf: daysAgo(10)); // 500.00 owed
+      // Paid off from the bank, and no alert said so: the card's next balance
+      // shows nothing owed.
+      ingest(_citiWeekly(daysAgo(3), '0.00'));
+    });
+
+    test('a payment no alert reported moves the bank balance too', () {
+      final adjustment = unexplained(card);
+      expect(adjustment.amountCents, 50000);
+      expect(balance(bank), 100000);
+      expect(openQueue('unattributed'), 1);
+
+      repo.explainAdjustmentAsTransfer(adjustment.id,
+          otherAccountId: bank, amountCents: 50000);
+
+      expect(balance(card), 0);
+      expect(balance(bank), 50000);
+      expect(
+          repo
+              .transactions(accountId: card)
+              .where((t) => t.merchant == AdjustmentKind.unexplained),
+          isEmpty);
+      final legs = [
+        for (final id in [card, bank])
+          ...repo.transactions(accountId: id, includeTransfers: true)
+      ].where((t) => t.isTransfer).toList();
+      expect(legs.map((t) => t.amountCents), unorderedEquals([50000, -50000]));
+      expect(legs.map((t) => t.transferGroupId).toSet(), hasLength(1));
+      expect(openQueue('unattributed'), 0);
+      expect(repo.spendSummary(from: daysAgo(30)).totalCents, 0);
+    });
+
+    test('a bank balance that already saw the payment is not charged twice',
+        () {
+      // The bank's own balance came after the payment and booked the drop.
+      repo.setBalance(bank, 50000, asOf: daysAgo(2));
+      repo.explainAdjustmentAsTransfer(unexplained(card).id,
+          otherAccountId: bank, amountCents: 50000);
+
+      expect(balance(bank), 50000);
+      expect(
+          repo.transactions(accountId: bank).where((t) =>
+              t.isAdjustment && t.merchant == AdjustmentKind.manual),
+          isEmpty);
+    });
+
+    test('part of a difference can be the payment', () {
+      repo.explainAdjustmentAsTransfer(unexplained(card).id,
+          otherAccountId: bank, amountCents: 30000);
+
+      expect(balance(card), 0);
+      expect(balance(bank), 70000);
+      expect(unexplained(card).amountCents, 20000);
+    });
+  });
+
   group('accounts', () {
     test('an issuer\'s numberless account takes the first card number seen',
         () {

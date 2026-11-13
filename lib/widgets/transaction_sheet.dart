@@ -9,6 +9,7 @@ import '../state/providers.dart';
 import '../theme/app_theme.dart';
 import '../util/category_labels.dart';
 import 'money_text.dart';
+import 'record_payment_sheet.dart';
 import 'section_label.dart';
 import 'transaction_form_sheet.dart';
 import 'txn_row.dart';
@@ -21,7 +22,7 @@ class CategoryCorrection {
   final bool applyToMerchant;
 }
 
-enum TxnSheetAction { recategorize, edit, remove }
+enum TxnSheetAction { recategorize, edit, remove, explain }
 
 /// What the person chose on the sheet, carried out by [openTransaction] once
 /// the sheet has closed, so no sheet ever opens on top of another.
@@ -73,6 +74,8 @@ Future<void> openTransaction(
         messenger.showSnackBar(SnackBar(content: Text(l10n.txnSaved)));
       case TxnSheetAction.edit:
         await showTransactionForm(context, ref, editing: txn);
+      case TxnSheetAction.explain:
+        await showRecordPaymentSheet(context, ref, txn);
       case TxnSheetAction.remove:
         final previous = repo.removeTransaction(txn.id);
         await refresh();
@@ -232,6 +235,18 @@ class _TransactionSheetState extends State<TransactionSheet> {
             const SizedBox(height: 14),
             Text(note,
                 style: TextStyle(fontSize: 13, color: c.text2, height: 1.45)),
+          ],
+          if (canExplainAsPayment(_txn)) ...[
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: () =>
+                    _close(const TxnSheetResult(TxnSheetAction.explain)),
+                icon: const Icon(Icons.swap_horiz, size: 18),
+                label: Text(l10n.txnExplainPayment),
+              ),
+            ),
           ],
           if (!_txn.isAdjustment) ...[
             const SizedBox(height: 10),
