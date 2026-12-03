@@ -19,14 +19,14 @@ pluginManagement {
 
 plugins {
     id("dev.flutter.flutter-plugin-loader") version "1.0.0"
-    id("com.android.application") version "8.11.1" apply false
-    id("org.jetbrains.kotlin.android") version "2.2.20" apply false
-    // KSP drives Room's annotation processing. The version is pinned to match
-    // the Kotlin plugin above (2.2.20); a mismatch fails the Gradle sync.
-    id("com.google.devtools.ksp") version "2.2.20-2.0.4" apply false
+    id("com.android.application") version "9.3.1" apply false
+    id("org.jetbrains.kotlin.android") version "2.4.20" apply false
+    // KSP drives Room's annotation processing. KSP 2.3+ is decoupled from the
+    // Kotlin plugin version.
+    id("com.google.devtools.ksp") version "2.3.14" apply false
     // Compose compiler for the Glance home-screen widget. Version tracks the
-    // Kotlin plugin above (2.2.20).
-    id("org.jetbrains.kotlin.plugin.compose") version "2.2.20" apply false
+    // Kotlin plugin above (2.4.20).
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.20" apply false
 }
 
 include(":app")

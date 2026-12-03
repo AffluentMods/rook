@@ -15,9 +15,10 @@ import 'state/providers.dart';
 import 'theme/app_theme.dart';
 
 const _syncTaskName = 'rook-sync';
+const _pushSyncTaskName = 'rook-sync-push';
 
-/// Background entry point for WorkManager. Runs a full sync in a headless
-/// isolate so email and captures keep flowing when the app is closed.
+/// Background entry point for WorkManager. Runs in a headless isolate so email
+/// and push captures keep flowing when the app is closed.
 @pragma('vm:entry-point')
 void callbackDispatcher() {
   Workmanager().executeTask((task, inputData) async {
@@ -27,15 +28,18 @@ void callbackDispatcher() {
       try {
         final repo = LedgerRepository(db);
         final sync = SyncService(repo, SecureStore(), const CaptureChannel());
-        await sync.syncAll();
+        final result = task == _pushSyncTaskName
+            ? await sync.syncPushOnly()
+            : await sync.syncAll();
         await WidgetBridge.update(repo);
+        return result.ok;
       } finally {
         db.dispose();
       }
     } catch (_) {
-      // Let WorkManager retry on its schedule.
+      // Returning false tells WorkManager to retry with backoff.
+      return false;
     }
-    return true;
   });
 }
 

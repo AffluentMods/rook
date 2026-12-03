@@ -13,6 +13,7 @@ import '../widgets/money_text.dart';
 import '../widgets/scroll_fill.dart';
 import '../widgets/section_label.dart';
 import '../widgets/spend_pie.dart';
+import '../widgets/status_rule.dart';
 
 /// The home screen: one enormous number, everything else a whisper.
 class OverviewScreen extends ConsumerWidget {
@@ -66,6 +67,8 @@ class _Body extends ConsumerWidget {
             a.feedHealth == FeedHealth.silent)
           a
     ];
+    final syncError = ref.watch(lastSyncErrorProvider);
+    final c = context.rook;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
@@ -78,6 +81,36 @@ class _Body extends ConsumerWidget {
             size: 34,
             weight: FontWeight.w500),
         const SizedBox(height: 20),
+        if (syncError != null) ...[
+          StatusRule(
+            status: RowStatus.broken,
+            onTap: () => runSync(ref),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(l10n.settingsSyncFailed,
+                          style: const TextStyle(fontSize: 13)),
+                      const SizedBox(height: 2),
+                      Text(
+                        syncError,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: c.text3),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(l10n.actionRetry,
+                    style: TextStyle(fontSize: 12, color: c.bone)),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
         if (outOfDate.isNotEmpty) ...[
           DriftBanner(
             accounts: outOfDate,

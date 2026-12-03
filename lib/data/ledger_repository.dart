@@ -952,12 +952,19 @@ class LedgerRepository {
           ? pb.asOf
           : (closeDay != null ? resolveClosingDate(pb.asOf, closeDay) : pb.asOf);
 
+      if (db.observationExistsForRaw(accountId, rawMessageId)) continue;
+      if (db.hasMatchingObservation(
+          accountId, stored, asOf, const Duration(hours: 12))) {
+        continue;
+      }
+
       final obsId = db.insertObservation(
         accountId: accountId,
         balanceCents: stored,
         asOf: asOf,
         asOfIsExact: pb.asOfIsExact,
         source: source,
+        rawMessageId: rawMessageId,
       );
       // A balance no newer than the account's latest reconciled one is
       // history: a statement whose closing date precedes a weekly alert already
@@ -1187,7 +1194,7 @@ class LedgerRepository {
       id: r['id'] as int,
       accountId: r['account_id'] as int,
       amountCents: r['amount_cents'] as int,
-      occurredAt: _dt(r['occurred_at']),
+      occurredAt: _dtn(r['observed_at']) ?? _dt(r['occurred_at']),
       merchant: r['merchant'] as String?,
       source: r['source'] as String,
       status: r['status'] as String,

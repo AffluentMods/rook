@@ -194,8 +194,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     final captureEnabled =
         ref.watch(captureEnabledProvider).valueOrNull ?? false;
     final lastSynced = ref.watch(lastSyncedProvider).valueOrNull;
+    final syncError = ref.watch(lastSyncErrorProvider);
     final address = ref.watch(_gmailAddressProvider).valueOrNull;
-    final hasPassword = ref.watch(_hasPasswordProvider).valueOrNull ?? false;
+    final password = ref.watch(_appPasswordProvider).valueOrNull;
+    final hasPassword = password != null && password.isNotEmpty;
     final senders = ref.watch(senderHealthProvider).valueOrNull ?? const [];
     final health = ref.watch(ledgerHealthProvider).valueOrNull;
     final configured =
@@ -219,7 +221,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
           _FieldRow(
             label: l10n.settingsGmailAppPassword,
             value: hasPassword
-                ? (_revealPassword ? '••••••••••••••••' : '••••••••••••••••')
+                ? (_revealPassword ? password : '••••••••••••••••')
                 : l10n.settingsNotConfigured,
             mono: hasPassword,
             note: hasPassword ? l10n.settingsKeystoreNote : null,
@@ -237,11 +239,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
           ),
           _FieldRow(
             label: l10n.settingsConnection,
-            value: configured ? l10n.settingsConnected : l10n.settingsNotConfigured,
-            valueColor: configured ? c.inflow : c.text3,
-            note: lastSynced == null
-                ? l10n.settingsNeverSynced
-                : l10n.settingsLastSynced(relativeTime(l10n, lastSynced)),
+            value: syncError != null
+                ? l10n.settingsSyncFailed
+                : (configured ? l10n.settingsConnected : l10n.settingsNotConfigured),
+            valueColor: syncError != null
+                ? c.outflow
+                : (configured ? c.inflow : c.text3),
+            note: syncError ??
+                (lastSynced == null
+                    ? l10n.settingsNeverSynced
+                    : l10n.settingsLastSynced(relativeTime(l10n, lastSynced))),
+            onTap: configured ? () => runSync(ref) : null,
             last: true,
           ),
           const SizedBox(height: 24),
@@ -370,10 +378,9 @@ final _gmailAddressProvider = FutureProvider.autoDispose<String?>((ref) {
   return ref.watch(secureStoreProvider).readGmailAddress();
 });
 
-final _hasPasswordProvider = FutureProvider.autoDispose<bool>((ref) async {
+final _appPasswordProvider = FutureProvider.autoDispose<String?>((ref) {
   ref.watch(refreshTickProvider);
-  final pw = await ref.watch(secureStoreProvider).readAppPassword();
-  return pw != null && pw.isNotEmpty;
+  return ref.watch(secureStoreProvider).readAppPassword();
 });
 
 class _FieldRow extends StatelessWidget {

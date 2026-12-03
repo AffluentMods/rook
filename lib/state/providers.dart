@@ -37,6 +37,9 @@ final refreshTickProvider = StateProvider<int>((ref) => 0);
 /// True while a sync is running.
 final syncingProvider = StateProvider<bool>((ref) => false);
 
+/// Error message from the most recent foreground sync, or null when healthy.
+final lastSyncErrorProvider = StateProvider<String?>((ref) => null);
+
 /// Reconcile results from the most recent foreground sync, awaiting
 /// presentation. A listener high in the tree shows the result sheet for each,
 /// then clears this. Empty when nothing reconciled.
@@ -163,7 +166,13 @@ Future<SyncResult> runSync(WidgetRef ref) async {
       ref.read(secureStoreProvider),
       ref.read(captureChannelProvider),
     );
-    return await service.syncAll();
+    final result = await service.syncAll();
+    ref.read(lastSyncErrorProvider.notifier).state =
+        result.ok ? null : (result.error ?? 'Sync failed');
+    return result;
+  } catch (e) {
+    ref.read(lastSyncErrorProvider.notifier).state = e.toString();
+    rethrow;
   } finally {
     ref.read(syncingProvider.notifier).state = false;
     ref.read(refreshTickProvider.notifier).state++;

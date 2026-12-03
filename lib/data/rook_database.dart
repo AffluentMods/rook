@@ -35,6 +35,7 @@ class RookDatabase {
     final db = sqlite3.open(path);
     db.execute('PRAGMA foreign_keys = ON');
     db.execute('PRAGMA journal_mode = WAL');
+    db.execute('PRAGMA busy_timeout = 5000');
     final store = RookDatabase._(db, path);
     store._migrate();
     store._applyMigrations();
@@ -688,11 +689,15 @@ class RookDatabase {
   }
 
   /// Moves a boundary transaction just past the observation edge so it falls
-  /// into the next reconciliation window instead of this one.
+  /// into the next reconciliation window instead of this one. Updates
+  /// observed_at when set so COALESCE(observed_at, occurred_at) shifts too.
   void shiftTxnOccurredAt(int id, DateTime occurredAt) {
+    final ms = _ms(occurredAt);
     _db.execute(
-        'UPDATE transactions SET occurred_at = ?, updated_at = ? WHERE id = ?',
-        [_ms(occurredAt), _nowMs(), id]);
+        'UPDATE transactions SET occurred_at = ?, '
+        'observed_at = CASE WHEN observed_at IS NOT NULL THEN ? ELSE NULL END, '
+        'updated_at = ? WHERE id = ?',
+        [ms, ms, _nowMs(), id]);
   }
 
   ResultSet queryTxns({
@@ -739,7 +744,7 @@ class RookDatabase {
     var sql =
         "SELECT COALESCE(SUM(amount_cents), 0) AS s FROM transactions WHERE account_id = ? AND status != 'voided'";
     if (after != null) {
-      sql += ' AND occurred_at > ?';
+      sql += ' AND COALESCE(observed_at, occurred_at) > ?';
       args.add(_ms(after));
     }
     return _db.select(sql, args).first['s'] as int;
@@ -747,14 +752,15 @@ class RookDatabase {
 
   DateTime? lastTxnAt(int accountId) {
     final r = _db.select(
-        "SELECT MAX(occurred_at) AS m FROM transactions "
+        "SELECT MAX(COALESCE(observed_at, occurred_at)) AS m FROM transactions "
         "WHERE account_id = ? AND status != 'voided'",
         [accountId]);
     return _dt(r.first['m']);
   }
 
   ResultSet txnsBetween(int accountId, DateTime start, DateTime end) => _db.select(
-      "SELECT * FROM transactions WHERE account_id = ? AND status != 'voided' AND occurred_at > ? AND occurred_at <= ?",
+      "SELECT * FROM transactions WHERE account_id = ? AND status != 'voided' "
+      'AND COALESCE(observed_at, occurred_at) > ? AND COALESCE(observed_at, occurred_at) <= ?',
       [accountId, _ms(start), _ms(end)]);
 
   /// A reconcile adjustment on an account of exactly [amountCents], within
@@ -785,6 +791,22 @@ class RookDatabase {
       );
 
   // ── Balance observations ────────────────────────────────────────
+  bool observationExistsForRaw(int accountId, int rawMessageId) {
+    final r = _db.select(
+        'SELECT 1 FROM balance_observations WHERE account_id = ? AND raw_message_id = ? LIMIT 1',
+        [accountId, rawMessageId]);
+    return r.isNotEmpty;
+  }
+
+  bool hasMatchingObservation(
+      int accountId, int balanceCents, DateTime asOf, Duration window) {
+    final r = _db.select(
+        'SELECT 1 FROM balance_observations '
+        'WHERE account_id = ? AND balance_cents = ? AND ABS(as_of - ?) <= ? LIMIT 1',
+        [accountId, balanceCents, _ms(asOf), window.inMilliseconds]);
+    return r.isNotEmpty;
+  }
+
   int insertObservation({
     required int accountId,
     required int balanceCents,

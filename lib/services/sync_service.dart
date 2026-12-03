@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -5,6 +6,7 @@ import 'package:enough_mail/enough_mail.dart';
 
 import '../data/ledger_repository.dart';
 import '../ingest/email_view.dart';
+import '../ingest/parser.dart';
 import '../ingest/registry.dart';
 import 'capture_channel.dart';
 import 'secure_store.dart';
@@ -36,35 +38,55 @@ class SyncService {
   Future<SyncResult> syncAll() async {
     var captures = 0;
     var emails = 0;
-    String? error;
+    final errors = <String>[];
     try {
       captures = await _drainNative();
     } catch (e) {
-      error = e.toString();
+      errors.add(e.toString());
     }
     // Before fetching, so back-filled history lands ahead of newly arrived mail.
     try {
       repo.reparseArchived(ParserRegistry(), _decodeArchived);
       repo.reparsePushes();
     } catch (e) {
-      error = e.toString();
+      errors.add(e.toString());
     }
     try {
       emails = await _fetchEmail();
     } catch (e) {
-      error = e.toString();
+      errors.add(e.toString());
     }
     // Clear parse-failure items whose message has since parsed (a fixed parser),
     // including legacy items from before failures were reference-tracked.
     try {
       repo.pruneParseFailureQueue();
     } catch (_) {}
+    final error = errors.isEmpty ? null : errors.join('; ');
     if (error == null) {
       await store.writeLastSynced(DateTime.now());
     }
     return SyncResult(
       ok: error == null,
       emailsArchived: emails,
+      capturesDrained: captures,
+      error: error,
+    );
+  }
+
+  /// Fast, offline-safe sync triggered when a new issuer push notification is
+  /// captured. Drains Room and updates the ledger without touching IMAP.
+  Future<SyncResult> syncPushOnly() async {
+    var captures = 0;
+    String? error;
+    try {
+      captures = await _drainNative();
+      repo.reparsePushes();
+      repo.pruneParseFailureQueue();
+    } catch (e) {
+      error = e.toString();
+    }
+    return SyncResult(
+      ok: error == null,
       capturesDrained: captures,
       error: error,
     );
@@ -94,10 +116,23 @@ class SyncService {
     return captures.length;
   }
 
-  /// How many of the most recent issuer emails to consider each sync. About
-  /// five months of the user's issuer mail, and the recovery window after a
-  /// reinstall wipes the local store.
+  /// How many of the most recent issuer emails to consider on a full backfill,
+  /// and the per-sender cap so a chatty sender (like Amazon) cannot crowd out
+  /// quieter issuers.
   static const int _fetchCap = 500;
+  static const int _perSenderCap = 150;
+  static const int _headerChunkSize = 100;
+  static const int _bodyChunkSize = 50;
+
+  static const Duration _connectTimeout = Duration(seconds: 20);
+  static const Duration _cmdTimeout = Duration(seconds: 25);
+  static const Duration _fetchTimeout = Duration(seconds: 45);
+  static const Duration _logoutTimeout = Duration(seconds: 5);
+
+  static const String _metaMailbox = 'imap_mailbox';
+  static const String _metaUidValidity = 'imap_uidvalidity';
+  static const String _metaLastUid = 'imap_last_uid';
+  static const String _metaSyncedSenders = 'imap_synced_senders';
 
   Future<int> _fetchEmail() async {
     final address = await store.readGmailAddress();
@@ -119,67 +154,193 @@ class SyncService {
     final client = ImapClient(isLogEnabled: false);
     var archived = 0;
     try {
-      await client.connectToServer('imap.gmail.com', 993, isSecure: true);
+      await client
+          .connectToServer('imap.gmail.com', 993, isSecure: true)
+          .timeout(_connectTimeout);
       // Google displays the app password as four space-separated groups; accept
       // it however it was pasted.
-      await client.login(address, password.replaceAll(RegExp(r'\s+'), ''));
+      await client
+          .login(address, password.replaceAll(RegExp(r'\s+'), ''))
+          .timeout(_cmdTimeout);
 
       // Prefer Gmail's All Mail so archived issuer mail is included, not just
       // whatever is still in the inbox; fall back to the inbox otherwise.
+      Mailbox mailbox;
       try {
-        await client.selectMailboxByPath('[Gmail]/All Mail');
+        mailbox = await client
+            .selectMailboxByPath('[Gmail]/All Mail')
+            .timeout(_cmdTimeout);
       } catch (_) {
-        await client.selectInbox();
+        mailbox = await client.selectInbox().timeout(_cmdTimeout);
       }
 
-      // Scope the fetch to the configured senders: search each, union the
-      // matches, and keep the most recent [_fetchCap]. A higher UID is more
-      // recent within a mailbox, so a descending UID sort is a recency sort.
+      final mailboxPath = mailbox.encodedPath;
+      final uidValidity = mailbox.uidValidity?.toString() ?? '';
+      final storedLastUid = int.tryParse(repo.db.metaValue(_metaLastUid) ?? '');
+      final sameMailbox = uidValidity.isNotEmpty &&
+          repo.db.metaValue(_metaMailbox) == mailboxPath &&
+          repo.db.metaValue(_metaUidValidity) == uidValidity &&
+          storedLastUid != null;
+      final previouslySynced = sameMailbox
+          ? _decodeSenderSet(repo.db.metaValue(_metaSyncedSenders))
+          : <String>{};
+
+      // Scope the fetch to the configured senders. Senders already backfilled
+      // in this mailbox only scan UIDs above the watermark; new senders (or a
+      // fresh mailbox) backfill up to [_perSenderCap] newest UIDs each so one
+      // chatty sender cannot crowd out quieter issuers.
       final uids = <int>{};
+      final succeededSenders = <String>{};
+      var anySearchFailed = false;
+      final uidNext = mailbox.uidNext;
+
       for (final sender in senders) {
+        final isIncremental = sameMailbox && previouslySynced.contains(sender);
+        if (isIncremental &&
+            uidNext != null &&
+            storedLastUid + 1 >= uidNext) {
+          succeededSenders.add(sender);
+          continue;
+        }
+        final criteria = isIncremental
+            ? 'UID ${storedLastUid + 1}:* FROM "$sender"'
+            : 'FROM "$sender"';
         try {
-          final res =
-              await client.uidSearchMessages(searchCriteria: 'FROM "$sender"');
+          final res = await client
+              .uidSearchMessages(searchCriteria: criteria)
+              .timeout(_cmdTimeout);
+          succeededSenders.add(sender);
           final seq = res.matchingSequence;
-          if (seq != null && seq.isNotEmpty) uids.addAll(seq.toList());
+          if (seq != null && seq.isNotEmpty) {
+            final matched = seq.toList();
+            if (isIncremental) {
+              // RFC 3501 n:* returns the highest UID even when n > maxUid.
+              uids.addAll(matched.where((u) => u > storedLastUid));
+            } else {
+              matched.sort((a, b) => b.compareTo(a));
+              uids.addAll(matched.take(_perSenderCap));
+            }
+          }
         } catch (_) {
-          // One sender's search failing must not sink the whole sync.
+          // One sender's search failing must not sink the whole sync, but keep
+          // the watermark conservative so we retry it next time.
+          anySearchFailed = true;
         }
       }
-      if (uids.isEmpty) return 0;
-      final recent = uids.toList()..sort((a, b) => b.compareTo(a));
-      final top = recent.take(_fetchCap).toList();
 
-      // A cheap header pass decides which of those need a body fetch: only a
-      // message-id not yet archived. Anything archived is re-parsed from its
-      // stored copy when the parsers change (LedgerRepository.reparseArchived),
-      // so a steady-state sync never re-downloads a body it already holds.
-      final headers = await client.uidFetchMessages(
-        MessageSequence.fromIds(top, isUid: true),
-        'BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]',
-      );
-      final needsBody = <int>[];
-      for (final m in headers.messages) {
-        final uid = m.uid;
-        if (uid == null) continue;
-        final mid = m.getHeaderValue('message-id') ?? 'uid:$uid';
-        if (!repo.db.rawExists('gmail', mid)) needsBody.add(uid);
+      var maxSeenUid = sameMailbox ? storedLastUid : 0;
+      if (uids.isNotEmpty) {
+        final recent = uids.toList()..sort((a, b) => b.compareTo(a));
+        final top = recent.take(_fetchCap).toList();
+        if (top.first > maxSeenUid) maxSeenUid = top.first;
+
+        // A cheap header pass decides which of those need a body fetch: only a
+        // message-id not yet archived.
+        final needsBody = <int>[];
+        for (final chunk in _chunks(top, _headerChunkSize)) {
+          final headers = await client
+              .uidFetchMessages(
+                MessageSequence.fromIds(chunk, isUid: true),
+                'BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]',
+              )
+              .timeout(_cmdTimeout);
+          for (final m in headers.messages) {
+            final uid = m.uid;
+            if (uid == null) continue;
+            final mid = m.getHeaderValue('message-id') ?? 'uid:$uid';
+            if (!repo.db.rawExists('gmail', mid)) needsBody.add(uid);
+          }
+        }
+
+        if (needsBody.isNotEmpty) {
+          // Fetch and ingest oldest first so transactions and earlier balances
+          // land ahead of newer balance anchors.
+          needsBody.sort();
+          for (final chunk in _chunks(needsBody, _bodyChunkSize)) {
+            final fetch = await client
+                .uidFetchMessages(
+                  MessageSequence.fromIds(chunk, isUid: true),
+                  'BODY.PEEK[]',
+                )
+                .timeout(_fetchTimeout);
+            final ordered = sortMessagesForIngest(fetch.messages, registry);
+            for (final message in ordered) {
+              if (_archiveMessage(message, senders, registry)) archived++;
+            }
+          }
+        }
       }
-      if (needsBody.isEmpty) return 0;
 
-      final fetch = await client.uidFetchMessages(
-        MessageSequence.fromIds(needsBody, isUid: true),
-        'BODY.PEEK[]',
-      );
-      for (final message in fetch.messages) {
-        if (_archiveMessage(message, senders, registry)) archived++;
+      if (!anySearchFailed && uidValidity.isNotEmpty) {
+        if (uidNext != null && uidNext - 1 > maxSeenUid) {
+          maxSeenUid = uidNext - 1;
+        }
+        final updatedSynced =
+            previouslySynced.union(succeededSenders).intersection(senders);
+        repo.db.setMetaValue(_metaMailbox, mailboxPath);
+        repo.db.setMetaValue(_metaUidValidity, uidValidity);
+        repo.db.setMetaValue(_metaLastUid, maxSeenUid.toString());
+        repo.db.setMetaValue(
+            _metaSyncedSenders, jsonEncode(updatedSynced.toList()..sort()));
       }
     } finally {
       try {
-        await client.logout();
-      } catch (_) {}
+        await client.logout().timeout(_logoutTimeout);
+      } catch (_) {
+        try {
+          await client.disconnect();
+        } catch (_) {}
+      }
     }
     return archived;
+  }
+
+  static Set<String> _decodeSenderSet(String? raw) {
+    if (raw == null || raw.isEmpty) return <String>{};
+    try {
+      return (jsonDecode(raw) as List<dynamic>)
+          .map((e) => e.toString().toLowerCase())
+          .toSet();
+    } catch (_) {
+      return <String>{};
+    }
+  }
+
+  static Iterable<List<T>> _chunks<T>(List<T> items, int size) sync* {
+    for (var i = 0; i < items.length; i += size) {
+      final end = i + size < items.length ? i + size : items.length;
+      yield items.sublist(i, end);
+    }
+  }
+
+  /// Orders fetched messages oldest first so transactions and earlier balance
+  /// anchors land before newer balances. On equal timestamps, non-balance
+  /// messages (transactions, payments) go ahead of balance snapshots.
+  static List<MimeMessage> sortMessagesForIngest(
+      List<MimeMessage> messages, ParserRegistry registry) {
+    final ordered = List<MimeMessage>.from(messages);
+    ordered.sort((a, b) {
+      final da = a.decodeDate()?.toUtc() ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+      final db = b.decodeDate()?.toUtc() ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+      final byDate = da.compareTo(db);
+      if (byDate != 0) return byDate;
+      final aBal = _isBalanceMessage(a, registry) ? 1 : 0;
+      final bBal = _isBalanceMessage(b, registry) ? 1 : 0;
+      if (aBal != bBal) return aBal.compareTo(bBal);
+      return (a.uid ?? 0).compareTo(b.uid ?? 0);
+    });
+    return ordered;
+  }
+
+  static bool _isBalanceMessage(MimeMessage m, ParserRegistry registry) {
+    final from = (m.from?.isNotEmpty ?? false)
+        ? m.from!.first.email.toLowerCase()
+        : '';
+    if (from.isEmpty) return false;
+    final match = registry.route(from, m.decodeSubject() ?? '');
+    return match?.kind == ParseKind.balance;
   }
 
   /// Archives and parses one fetched message. Returns true when a new message

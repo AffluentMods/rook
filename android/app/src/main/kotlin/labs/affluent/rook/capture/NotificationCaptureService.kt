@@ -6,6 +6,12 @@ import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkManager
+import dev.fluttercommunity.workmanager.BackgroundWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,10 +49,13 @@ class NotificationCaptureService : NotificationListenerService() {
         }
 
         val entity = captureOf(ctx, sbn) ?: return
-        // Buffer only. Dart drains this into the on-device store on its next
-        // run; nothing is uploaded from here.
+        // Buffer durably first, then wake the background worker so the ledger
+        // and home-screen widget update without waiting for the 30-minute tick.
         scope.launch {
-            CaptureDatabase.get(ctx).captureDao().insert(entity)
+            val inserted = CaptureDatabase.get(ctx).captureDao().insert(entity)
+            if (inserted != -1L) {
+                schedulePushSync(ctx)
+            }
         }
     }
 
@@ -89,7 +98,9 @@ class NotificationCaptureService : NotificationListenerService() {
                 )
                 PackageConfig.markInstallBackfillDone(ctx)
             }
-            captureActive()
+            if (captureActive() > 0) {
+                schedulePushSync(ctx)
+            }
         }
     }
 
@@ -116,6 +127,29 @@ class NotificationCaptureService : NotificationListenerService() {
 
     companion object {
         private const val DISCOVERY_TAG = "RookDiscovery"
+        private const val PUSH_SYNC_TASK = "rook-sync-push"
+        private const val UNIQUE_NAME_KEY = "dev.fluttercommunity.workmanager.UNIQUE_NAME"
+
+        private fun schedulePushSync(ctx: Context) {
+            try {
+                val data = Data.Builder()
+                    .putString(BackgroundWorker.DART_TASK_KEY, PUSH_SYNC_TASK)
+                    .putString(UNIQUE_NAME_KEY, PUSH_SYNC_TASK)
+                    .build()
+                val request = OneTimeWorkRequestBuilder<BackgroundWorker>()
+                    .setInputData(data)
+                    .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                    .build()
+                WorkManager.getInstance(ctx).enqueueUniqueWork(
+                    PUSH_SYNC_TASK,
+                    ExistingWorkPolicy.APPEND_OR_REPLACE,
+                    request,
+                )
+            } catch (_: Throwable) {
+                // Capture is already durable in Room; the periodic sync will
+                // still pick it up if WorkManager is unavailable.
+            }
+        }
 
         @Volatile
         private var connected: NotificationCaptureService? = null
