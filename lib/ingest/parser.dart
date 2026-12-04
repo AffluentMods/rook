@@ -19,6 +19,7 @@ class ParsedTransaction {
     this.isPayment = false,
     this.isPending = true,
     this.externalId,
+    this.paysInstitution,
   });
 
   /// The account's last four (or full short number the issuer prints). The
@@ -44,6 +45,11 @@ class ParsedTransaction {
   /// A stable issuer reference (a confirmation number, an ACH id) where one
   /// exists. Strengthens the dedupe key so a re-send collapses onto one row.
   final String? externalId;
+
+  /// For a bank withdrawal that pays a card: the card's institution (the ACH
+  /// originator named it). The withdrawal is a transfer, not spending, and
+  /// ingest books or links the card's side of it.
+  final String? paysInstitution;
 }
 
 class ParsedBalance {

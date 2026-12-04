@@ -57,7 +57,7 @@ class ParserRegistry {
   /// Bump whenever a route is added or changed. Mail archived under an older
   /// table (skipped as unrecognized, or failed) is examined again, so a new
   /// template back-fills history instead of applying only to new mail.
-  static const int routesVersion = 4;
+  static const int routesVersion = 5;
 
   /// Identifies the routing table and every parser version. When it differs
   /// from the one the archive was last examined under, skipped and failed
@@ -98,10 +98,13 @@ class ParserRegistry {
     _Route('mail.synchronybank', 'monthly statement is ready', 'synchrony',
         ParseKind.balance),
     _Route('soundcu', 'large deposit alert', 'sound_cu', ParseKind.txn),
+    // "Large Withdrawal Alert for ..."; carries card payments made from the
+    // bank, which otherwise reach Rook only as a drop in the card's balance.
+    _Route('soundcu', 'withdrawal alert', 'sound_cu', ParseKind.txn),
     _Route('soundcu', 'your weekly summary', 'sound_cu', ParseKind.balance),
     _Route('soundcu', 'low balance alert', 'sound_cu', ParseKind.balance),
-    // Deliberate gaps, subjects not yet captured: Citi purchase alert, Sound CU
-    // withdrawal alert. An unmatched subject from these senders is a no-op.
+    // Deliberate gap, subject not yet captured: Citi purchase alert. An
+    // unmatched subject from these senders is a no-op.
   ];
 
   static const List<String> _amazonSenders = [

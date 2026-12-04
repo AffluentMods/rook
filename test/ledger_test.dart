@@ -49,6 +49,30 @@ EmailView _citiStatement(DateTime closing, String amount, DateTime sent) =>
       date: sent,
     );
 
+final _slashDate = DateFormat('MM/dd/yyyy', 'en_US');
+
+/// A Sound CU withdrawal alert, laid out as its HTML table extracts.
+EmailView _soundWithdrawal(DateTime posted, String amount, String company,
+        {String id = '1000000001', DateTime? sent}) =>
+    EmailView(
+      fromAddress: 'noreply@soundcu.com',
+      subject: 'Large Withdrawal Alert for CASH BACK CHECKING',
+      text: 'Large Withdrawal posted to CASH BACK CHECKING *0001\n'
+          'Transaction Type Transaction Amount Description Date Posted Status\n'
+          'WITHDRAWAL -\$$amount Withdrawal ACH $company TYPE: PAYMENT '
+          'ID: $id CO: $company NAME: TEST PERSON '
+          '${_slashDate.format(posted)} POSTED',
+      date: sent ?? posted.add(const Duration(hours: 9)),
+    );
+
+EmailView _citiPaymentConfirmation(String amount, DateTime sent) => EmailView(
+      fromAddress: 'citicards@info6.citi.com',
+      subject: 'Your payment confirmation',
+      text: 'Card ending in 4444\n'
+          'We received the \$$amount payment and credited the account.',
+      date: sent,
+    );
+
 void main() {
   final registry = ParserRegistry();
   late Directory dir;
@@ -465,6 +489,138 @@ void main() {
       expect(balance(card), 0);
       expect(balance(bank), 70000);
       expect(unexplained(card).amountCents, 20000);
+    });
+  });
+
+  group('card payments from a bank alert', () {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    DateTime daysAgo(int d) => today.subtract(Duration(days: d));
+    int balance(int id) => repo
+        .accountsWithBalances()
+        .singleWhere((a) => a.id == id)
+        .currentBalanceCents;
+    Iterable<LedgerTransaction> unexplained(int accountId) => repo
+        .transactions(accountId: accountId)
+        .where((t) => t.merchant == AdjustmentKind.unexplained);
+    List<LedgerTransaction> transfers(int accountId) => repo
+        .transactions(accountId: accountId, includeTransfers: true)
+        .where((t) => t.isTransfer)
+        .toList();
+
+    late int bank;
+    late int card;
+    setUp(() {
+      bank = db.createAccount(
+          slug: 'sound_cu_0001',
+          displayName: 'Checking',
+          institution: 'sound_cu',
+          accountType: 'depository',
+          last4: '0001');
+      card = db.createAccount(
+          slug: 'citi_4444',
+          displayName: 'Citi ••4444',
+          institution: 'citi',
+          accountType: 'credit',
+          last4: '4444');
+      repo.setBalance(bank, 100000, asOf: daysAgo(10));
+      repo.setBalance(card, 50000, asOf: daysAgo(10)); // 500.00 owed
+    });
+
+    void expectOnePayment() {
+      final legs = [...transfers(card), ...transfers(bank)];
+      expect(legs.map((t) => t.amountCents), unorderedEquals([50000, -50000]));
+      expect(legs.map((t) => t.transferGroupId).toSet(), hasLength(1));
+      expect(legs.first.transferGroupId, isNotNull);
+      expect(repo.spendSummary(from: daysAgo(30)).totalCents, 0);
+    }
+
+    test('the bank alert books the card side, and the card balance agrees', () {
+      ingest(_soundWithdrawal(daysAgo(2), '500.00', 'CITI CARD ONLINE'));
+
+      expect(balance(bank), 50000);
+      expect(balance(card), 0);
+      expectOnePayment();
+
+      ingest(_citiWeekly(daysAgo(1), '0.00'));
+      expect(balance(card), 0);
+      expect(unexplained(card), isEmpty);
+      expect(openQueue('unattributed'), 0);
+    });
+
+    test('a card balance that already showed the payment is explained by it',
+        () {
+      ingest(_citiWeekly(daysAgo(3), '0.00'));
+      expect(unexplained(card).single.amountCents, 50000);
+      expect(openQueue('unattributed'), 1);
+
+      ingest(_soundWithdrawal(daysAgo(2), '500.00', 'CITI CARD ONLINE'));
+
+      expect(unexplained(card), isEmpty);
+      expect(balance(card), 0);
+      expect(balance(bank), 50000);
+      expect(openQueue('unattributed'), 0);
+      expectOnePayment();
+    });
+
+    test('a card balance dated before a later-read bank alert counts it once',
+        () {
+      // One sync reads alerts before balances, so the bank alert lands first
+      // even though the card balance is older and already shows the payment.
+      ingest(_soundWithdrawal(daysAgo(2), '500.00', 'CITI CARD ONLINE'));
+      ingest(_citiWeekly(daysAgo(3), '0.00'));
+
+      expect(balance(card), 0);
+      expect(unexplained(card), isEmpty);
+      expect(openQueue('unattributed'), 0);
+      expectOnePayment();
+    });
+
+    test('the issuer confirmation after the bank alert is one payment', () {
+      ingest(_soundWithdrawal(daysAgo(2), '500.00', 'CITI CARD ONLINE'));
+      ingest(_citiPaymentConfirmation('500.00', daysAgo(1)));
+
+      expect(balance(card), 0);
+      expect(balance(bank), 50000);
+      expectOnePayment();
+    });
+
+    test('the bank alert after the issuer confirmation is one payment', () {
+      ingest(_citiPaymentConfirmation('500.00', daysAgo(3)));
+      ingest(_soundWithdrawal(daysAgo(2), '500.00', 'CITI CARD ONLINE'));
+
+      expect(balance(card), 0);
+      expect(balance(bank), 50000);
+      expectOnePayment();
+    });
+
+    test('a bank balance that already saw the withdrawal is not charged twice',
+        () {
+      ingest(EmailView(
+        fromAddress: 'noreply@soundcu.com',
+        subject: 'Your weekly summary',
+        text: 'CASH BACK CHECKING *0001\nYour current balance is \$500.00',
+        date: daysAgo(1),
+      ));
+      expect(unexplained(bank).single.amountCents, -50000);
+
+      ingest(_soundWithdrawal(daysAgo(2), '500.00', 'CITI CARD ONLINE',
+          sent: today.add(const Duration(hours: 1))));
+
+      expect(balance(bank), 50000);
+      expect(unexplained(bank), isEmpty);
+      expect(balance(card), 0);
+    });
+
+    test('a withdrawal to anyone else is not a card payment', () {
+      ingest(_soundWithdrawal(daysAgo(2), '2.20', 'PAYPAL'));
+
+      expect(balance(bank), 100000 - 220);
+      expect(balance(card), -50000); // still owed
+      expect(transfers(bank), isEmpty);
+      final t =
+          repo.transactions(accountId: bank).singleWhere((t) => !t.isAdjustment);
+      expect(t.merchantRaw, 'Paypal');
     });
   });
 

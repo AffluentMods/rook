@@ -271,6 +271,22 @@ class RookDatabase {
     return r.isEmpty ? null : r.first['id'] as int;
   }
 
+  /// Every account Rook files under [institution].
+  List<int> accountIdsForInstitution(String institution) => [
+        for (final r in _db.select(
+            'SELECT id FROM accounts WHERE institution = ? ORDER BY id',
+            [institution]))
+          r['id'] as int,
+      ];
+
+  /// Every account of [accountType] ('credit' or 'depository').
+  List<int> accountIdsOfType(String accountType) => [
+        for (final r in _db.select(
+            'SELECT id FROM accounts WHERE account_type = ? ORDER BY id',
+            [accountType]))
+          r['id'] as int,
+      ];
+
   int accountCountForInstitution(String institution) => _db.select(
       'SELECT COUNT(*) AS c FROM accounts WHERE institution = ?',
       [institution]).first['c'] as int;
@@ -783,6 +799,44 @@ class RookDatabase {
       ],
     );
     return r.isEmpty ? null : r.first;
+  }
+
+  /// Live transfer rows of exactly [amountCents] on any of [accountIds],
+  /// within [window] of [around], closest first. Reconcile adjustments are not
+  /// among them.
+  ResultSet transferRowsNear(List<int> accountIds, int amountCents,
+      DateTime around, Duration window) {
+    if (accountIds.isEmpty) return _db.select('SELECT * FROM transactions WHERE 0');
+    final marks = List.filled(accountIds.length, '?').join(', ');
+    return _db.select(
+      'SELECT * FROM transactions WHERE account_id IN ($marks) '
+      "AND amount_cents = ? AND is_transfer = 1 AND status != 'voided' "
+      "AND source != 'unattributed' "
+      'AND occurred_at >= ? AND occurred_at <= ? '
+      'ORDER BY ABS(occurred_at - ?) ASC',
+      [
+        ...accountIds,
+        amountCents,
+        _ms(around.subtract(window)),
+        _ms(around.add(window)),
+        _ms(around),
+      ],
+    );
+  }
+
+  /// The other live rows in transfer group [groupId].
+  ResultSet transferPartners(int groupId, int excludingId) => _db.select(
+        'SELECT * FROM transactions WHERE transfer_group_id = ? AND id != ? '
+        "AND status != 'voided'",
+        [groupId, excludingId],
+      );
+
+  /// Sets when a row was seen, which decides the reconcile window it falls in,
+  /// leaving the date it happened alone.
+  void setTxnObservedAt(int id, DateTime observedAt) {
+    _db.execute(
+        'UPDATE transactions SET observed_at = ?, updated_at = ? WHERE id = ?',
+        [_ms(observedAt), _nowMs(), id]);
   }
 
   ResultSet transferPool(DateTime around, Duration window) => _db.select(

@@ -83,6 +83,29 @@ void main() {
       expect(t.descriptionRaw, contains('PAYROLL'));
     });
 
+    test('sound cu withdrawal rows name the card they pay', () {
+      // As the alert's HTML table extracts: a minus on the amount, and cells
+      // that can wrap onto their own lines.
+      const text = 'Large Withdrawal posted to CASH BACK CHECKING *000\n'
+          'Transaction Type Transaction Amount Description Date Posted Status\n'
+          'WITHDRAWAL -\$692.21 Withdrawal ACH CAPITAL ONE TYPE: MOBILE PMT\n'
+          'ID: 1234567890 CO: CAPITAL ONE NAME: TEST PERSON 11/27/2026 POSTED\n'
+          'WITHDRAWAL -\$328.23 Withdrawal ACH CITI CARD ONLINE TYPE: PAYMENT '
+          'ID: CITICTP CO: CITI CARD ONLINE NAME: TEST PERSON 11/27/2026 POSTED\n'
+          'WITHDRAWAL -\$2.20 Withdrawal ACH PAYPAL TYPE: PURCHASE '
+          'ID: PAYPALSI77 CO: PAYPAL NAME: TEST PERSON 11/27/2026 POSTED';
+      final r = SoundCuParser().parse(_email(text), ParseKind.txn);
+      expect(r.transactions.map((t) => t.amountCents), [-69221, -32823, -220]);
+      expect(r.transactions.map((t) => t.paysInstitution),
+          ['capital_one', 'citi', null]);
+      expect(r.transactions.map((t) => t.merchantRaw),
+          ['Capital One', 'Citi', 'Paypal']);
+      expect(r.transactions.first.externalId, '1234567890');
+      expect(r.transactions[1].externalId, isNull); // not a per-payment id
+      expect(r.transactions.every((t) => t.last4 == '000'), isTrue);
+      expect(r.transactions.every((t) => !t.isPending), isTrue);
+    });
+
     test('synchrony parses the table, not the heading, and drops the city', () {
       const text = 'You made a purchase of \$9.99 from TEST STORE.\n'
           'Account ending in: 0000\n'
@@ -373,6 +396,13 @@ void main() {
       const from = 'noreply@soundcu.com';
       expect(registry.route(from, 'A withdrawal was made'), isNull);
       expect(registry.senderKnown(from), isTrue);
+    });
+
+    test('the sound cu withdrawal alert routes as transactions', () {
+      final m = registry.route('noreply@soundcu.com',
+          'Large Withdrawal Alert for CASH BACK CHECKING');
+      expect(m?.parser.institution, 'sound_cu');
+      expect(m?.kind, ParseKind.txn);
     });
 
     test('an unknown sender is not known', () {

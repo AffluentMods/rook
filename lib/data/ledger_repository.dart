@@ -891,11 +891,14 @@ class LedgerRepository {
           ? dedupeKeyExternal(accountId, pt.externalId!)
           : dedupeKey(accountId, pt.amountCents, observedAt, merch);
 
-      // A payment is a transfer, categorized as such; everything else runs the
-      // category engine over the normalized merchant and the raw description.
+      // A payment is a transfer, categorized as such, from either side: the
+      // card's payment or the bank's withdrawal that paid it. Everything else
+      // runs the category engine over the normalized merchant and the raw
+      // description.
+      final paysCard = pt.paysInstitution != null;
       final String category;
       final String categorySource;
-      if (pt.isPayment) {
+      if (pt.isPayment || paysCard) {
         category = Category.transfer.slug;
         categorySource = CategorySource.rule.slug;
       } else {
@@ -920,10 +923,17 @@ class LedgerRepository {
           status: pt.isPending ? 'provisional' : 'confirmed',
           dedupeKey: key,
           rawMessageId: rawMessageId,
-          isTransfer: pt.isPayment,
+          isTransfer: pt.isPayment || paysCard,
         );
-        // A payment is already a transfer; otherwise look for a matching leg.
-        if (!pt.isPayment) _matchTransfers(id);
+        // A payment is already a transfer: link it to the other side when
+        // that is known. Otherwise look for a matching leg.
+        if (pt.isPayment) {
+          _linkCardPaymentToBank(id);
+        } else if (paysCard) {
+          _linkBankPaymentToCard(id, pt.paysInstitution!);
+        } else {
+          _matchTransfers(id);
+        }
         if (merch == 'Amazon') {
           _enrichAmazonTxn(id, pt.amountCents, pt.occurredAt);
         }
@@ -978,6 +988,182 @@ class LedgerRepository {
     }
   }
 
+  /// How far apart the two sides of a card payment may be dated: the card
+  /// credits a payment the day it is made, the bank posts the ACH a few
+  /// business days later.
+  static const Duration _paymentLinkWindow = Duration(days: 7);
+
+  /// Books or links the card's side of a bank withdrawal that paid a card of
+  /// [cardInstitution]. Without this the payment reaches the card only as its
+  /// next balance, less owed than expected, and shows as an unexplained
+  /// difference there.
+  ///
+  /// First the bank's own side: if a bank balance already saw the money go,
+  /// as an unexplained adjustment of exactly this amount within a week, the
+  /// withdrawal is that movement, so the adjustment is voided and the
+  /// withdrawal takes its place in that reconcile window.
+  ///
+  /// Then the card's side, the first that applies: the card's own payment row
+  /// (a Citi payment confirmation) when exactly one is unlinked nearby; else
+  /// an unexplained adjustment of exactly this amount on the card within a
+  /// week (the card's balance already showed the payment), which becomes the
+  /// payment on its date; else, when the issuer has one card, a new payment
+  /// on the card, provisional until the card's next balance. An issuer with
+  /// several cards and nothing to match leaves the card side alone, since the
+  /// memo does not say which card.
+  void _linkBankPaymentToCard(int bankTxnId, String cardInstitution) {
+    final bank = db.txnById(bankTxnId);
+    if (bank == null) return;
+    final bankAccountId = bank['account_id'] as int;
+    final amount = bank['amount_cents'] as int; // negative: money out
+    if (amount >= 0) return;
+    final paid = -amount;
+    final when = _dt(bank['occurred_at']);
+    final bankSeen = _dtn(bank['observed_at']) ?? when;
+
+    final bankAdj = db.unexplainedAdjustmentNear(
+        bankAccountId, amount, bankSeen, _paymentLinkWindow);
+    if (bankAdj != null) {
+      db.setTxnStatus(bankAdj['id'] as int, 'voided');
+      db.setTxnObservedAt(bankTxnId, _dt(bankAdj['occurred_at']));
+      db.resolveOpenQueueForAccount('unattributed', bankAccountId);
+    }
+
+    final cards = db.accountIdsForInstitution(cardInstitution);
+    if (cards.isEmpty) return;
+
+    final payments = [
+      for (final r in db.transferRowsNear(cards, paid, when, _paymentLinkWindow))
+        if (r['transfer_group_id'] == null && r['source'] != 'manual') r
+    ];
+    if (payments.length == 1) {
+      final group = db.createTransferGroup(1.0, true);
+      db.assignTransferGroup(bankTxnId, group);
+      db.assignTransferGroup(payments.single['id'] as int, group);
+      return;
+    }
+    if (payments.length > 1) return; // which one is ambiguous
+
+    final adjustments = [
+      for (final card in cards)
+        if (db.unexplainedAdjustmentNear(card, paid, when, _paymentLinkWindow)
+            case final adj?)
+          adj
+    ];
+    final int cardLeg;
+    if (adjustments.length == 1) {
+      final adj = adjustments.single;
+      final adjId = adj['id'] as int;
+      final cardAccountId = adj['account_id'] as int;
+      final at = _dt(adj['occurred_at']);
+      db.setTxnStatus(adjId, 'voided');
+      cardLeg = _insertCardSideOfBankPayment(cardAccountId, bank,
+          occurredAt: at, observedAt: at, status: 'confirmed', replacesId: adjId);
+      db.resolveOpenQueueForAccount('unattributed', cardAccountId);
+    } else if (adjustments.isEmpty && cards.length == 1) {
+      cardLeg = _insertCardSideOfBankPayment(cards.single, bank,
+          occurredAt: when, observedAt: bankSeen, status: 'provisional');
+    } else {
+      return;
+    }
+    final group = db.createTransferGroup(1.0, true);
+    db.assignTransferGroup(bankTxnId, group);
+    db.assignTransferGroup(cardLeg, group);
+  }
+
+  /// The card's side of a payment learned from the bank's withdrawal, named
+  /// for the bank account.
+  int _insertCardSideOfBankPayment(int cardAccountId, Row bank,
+      {required DateTime occurredAt,
+      required DateTime observedAt,
+      required String status,
+      int? replacesId}) {
+    final bankAccount = db.accountRowById(bank['account_id'] as int);
+    return db.insertTxn(
+      accountId: cardAccountId,
+      amountCents: -(bank['amount_cents'] as int),
+      occurredAt: occurredAt,
+      observedAt: observedAt,
+      merchantRaw: bank['merchant_raw'] as String?,
+      merchant: bankAccount?['display_name'] as String?,
+      category: Category.transfer.slug,
+      categorySource: CategorySource.rule.slug,
+      source: 'email',
+      status: status,
+      dedupeKey: _cardSideKey(cardAccountId, bank['id'] as int),
+      rawMessageId: bank['raw_message_id'] as int?,
+      isTransfer: true,
+      replacesId: replacesId,
+    );
+  }
+
+  /// The dedupe key of a card-side payment made from bank row [bankTxnId], so
+  /// that row can be told apart from the issuer's own report of the payment.
+  String _cardSideKey(int cardAccountId, int bankTxnId) =>
+      dedupeKeyExternal(cardAccountId, 'paid-from:$bankTxnId');
+
+  /// Moves into the window ending at [asOf] a card payment learned from a bank
+  /// alert seen after it, of exactly [amountCents], within a week: the card's
+  /// balance at [asOf] already counted it. True when one was moved.
+  bool _pullBankPaymentInto(int accountId, int amountCents, DateTime asOf) {
+    if (amountCents <= 0) return false;
+    final candidates = [
+      for (final r in db.transferRowsNear(
+          [accountId], amountCents, asOf, _paymentLinkWindow))
+        if (r['status'] == 'provisional' &&
+            (_dtn(r['observed_at']) ?? _dt(r['occurred_at'])).isAfter(asOf) &&
+            _isCardSideOfBankPayment(r))
+          r
+    ];
+    if (candidates.length != 1) return false;
+    db.setTxnObservedAt(candidates.single['id'] as int, asOf);
+    return true;
+  }
+
+  /// Whether [r] is a card-side payment booked from a bank withdrawal.
+  bool _isCardSideOfBankPayment(Row r) {
+    final group = r['transfer_group_id'] as int?;
+    if (group == null) return false;
+    final accountId = r['account_id'] as int;
+    return db.transferPartners(group, r['id'] as int).any((partner) =>
+        r['dedupe_key'] == _cardSideKey(accountId, partner['id'] as int));
+  }
+
+  /// Links a card's own payment row (a Citi payment confirmation) to the bank
+  /// withdrawal that paid it. When that withdrawal already booked the card's
+  /// side, the issuer's row replaces that stand-in, so the payment is counted
+  /// once. Otherwise a single unlinked card-payment withdrawal of the same
+  /// amount on a bank account nearby is paired with it.
+  void _linkCardPaymentToBank(int cardTxnId) {
+    final card = db.txnById(cardTxnId);
+    if (card == null) return;
+    final accountId = card['account_id'] as int;
+    final paid = card['amount_cents'] as int;
+    if (paid <= 0) return;
+    final when = _dt(card['occurred_at']);
+
+    for (final r
+        in db.transferRowsNear([accountId], paid, when, _paymentLinkWindow)) {
+      final group = r['transfer_group_id'] as int?;
+      if (group == null || r['id'] == cardTxnId) continue;
+      if (_isCardSideOfBankPayment(r)) {
+        db.setTxnStatus(r['id'] as int, 'voided');
+        db.assignTransferGroup(cardTxnId, group);
+        return;
+      }
+    }
+
+    final banks = db.accountIdsOfType('depository');
+    final withdrawals = [
+      for (final r in db.transferRowsNear(banks, -paid, when, _paymentLinkWindow))
+        if (r['transfer_group_id'] == null && r['source'] != 'manual') r
+    ];
+    if (withdrawals.length != 1) return;
+    final group = db.createTransferGroup(1.0, true);
+    db.assignTransferGroup(cardTxnId, group);
+    db.assignTransferGroup(withdrawals.single['id'] as int, group);
+  }
+
   void _matchTransfers(int txnId) {
     final row = db.txnById(txnId);
     if (row == null) return;
@@ -1024,20 +1210,28 @@ class LedgerRepository {
     final prevAsOf = prevObs == null
         ? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true)
         : _dt(prevObs['as_of']);
-    final window = [
-      for (final r in db.txnsBetween(accountId, prevAsOf, obsAsOf))
-        _viewFromRow(r)
-    ];
+    ReconcileOutcome reconcile() => computeReconciliation(ReconcileInput(
+          prevBalanceCents: prevBalance,
+          prevAsOf: prevAsOf,
+          observationBalanceCents: obsBalance,
+          observationAsOf: obsAsOf,
+          windowTxns: [
+            for (final r in db.txnsBetween(accountId, prevAsOf, obsAsOf))
+              _viewFromRow(r)
+          ],
+          alertFloorCents: floor,
+          allowBoundaryShift: !manual,
+        ));
 
-    final outcome = computeReconciliation(ReconcileInput(
-      prevBalanceCents: prevBalance,
-      prevAsOf: prevAsOf,
-      observationBalanceCents: obsBalance,
-      observationAsOf: obsAsOf,
-      windowTxns: window,
-      alertFloorCents: floor,
-      allowBoundaryShift: !manual,
-    ));
+    var outcome = reconcile();
+    // A card balance that already shows a payment the bank reported after it:
+    // the payment belongs in this window, not after it, or it counts twice.
+    if (!manual &&
+        !isFirstAnchor &&
+        outcome.resolution == 'unattributed' &&
+        _pullBankPaymentInto(accountId, outcome.unattributedCents, obsAsOf)) {
+      outcome = reconcile();
+    }
 
     for (final id in outcome.confirmTxnIds) {
       db.setTxnStatus(id, 'confirmed');
